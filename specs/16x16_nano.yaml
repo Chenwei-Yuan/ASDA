@@ -1,0 +1,19 @@
+name: tactile-16x16-nano
+title: 16×16 触觉阵列读出板
+description: 16 行 16 列，32 条电极，4 颗 CD4051 分两组扫描，Arduino Nano 宿主，用于扩展性验证。
+
+array:
+  rows: 16
+  cols: 16
+  pitch_mm: 20
+  connector: header-1x8
+
+host:
+  board: nano
+  supply_v: 5
+  adc_pin: A0
+
+board:
+  width_mm: 65
+  height_mm: 45
+  layers: 2

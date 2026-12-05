@@ -1,0 +1,19 @@
+name: tactile-8x8-nano
+title: 8×8 触觉阵列读出板
+description: 8 行 8 列，16 条电极，2 颗 CD4051 扫描，Arduino Nano 宿主，对应现有第 3 代 8×8 传感器 MVP。
+
+array:
+  rows: 8
+  cols: 8
+  pitch_mm: 20
+  connector: header-1x8
+
+host:
+  board: nano
+  supply_v: 5
+  adc_pin: A0
+
+board:
+  width_mm: 50
+  height_mm: 35
+  layers: 2

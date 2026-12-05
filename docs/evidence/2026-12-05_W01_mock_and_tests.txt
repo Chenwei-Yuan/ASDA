@@ -1,0 +1,17 @@
+# 2026-12-05 W1 Mock 回归与单元测试（非真实 EDA）
+
+## python -m pytest -q
+...............................s                                         [100%]
+
+## python -m arrayboard run-all --backend mock
+
+=== 04x04_nano.yaml ===
+[PASS] backend=mock project=build\mock\tactile-4x4-nano drc=True netlist_errors=0 artifacts=6
+
+=== 08x08_nano.yaml ===
+[PASS] backend=mock project=build\mock\tactile-8x8-nano drc=True netlist_errors=0 artifacts=6
+
+=== 16x16_nano.yaml ===
+[PASS] backend=mock project=build\mock\tactile-16x16-nano drc=True netlist_errors=0 artifacts=6
+
+共 3 个案例，失败 0 个

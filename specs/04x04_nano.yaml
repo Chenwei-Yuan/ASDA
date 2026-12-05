@@ -1,0 +1,19 @@
+name: tactile-4x4-nano
+title: 4×4 触觉阵列读出板
+description: 4 行 4 列，8 条电极，CD4051 扫描，Arduino Nano 宿主，用于最小闭环验证。
+
+array:
+  rows: 4
+  cols: 4
+  pitch_mm: 20
+  connector: header-1x8
+
+host:
+  board: nano
+  supply_v: 5
+  adc_pin: A0
+
+board:
+  width_mm: 45
+  height_mm: 30
+  layers: 2

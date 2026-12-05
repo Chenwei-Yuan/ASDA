@@ -1,0 +1,93 @@
+# 器件库映射：角色 -> 立创编号 / 型号 / 引脚
+# 说明：立创编号用于 lib_Device.searchByProperties({ supplierId }) 精确检索。
+# 若主料号搜不到，generator 会尝试 alternate_lcsc，再尝试 mpn 模糊搜索。
+
+version: 1
+
+parts:
+  cd4051:
+    display: CD4051B 8 通道模拟多路复用器
+    lcsc: C21379
+    mpn: CD4051BM96
+    value: CD4051BM/TR
+    footprint: SOIC-16
+    manufacturer: TI
+    alternate_lcsc: C507163
+    alternate_mpn: CD4051BM/TR
+    pin_count: 16
+    # 依据 TI CD4051B 数据手册（SOIC-16）：
+    # 1=CH4, 2=CH6, 3=COM, 4=CH7, 5=CH5, 6=INH, 7=VEE, 8=VSS,
+    # 9=C, 10=B, 11=A, 12=CH3, 13=CH0, 14=CH1, 15=CH2, 16=VDD
+    pins:
+      "1": CH4
+      "2": CH6
+      "3": COM
+      "4": CH7
+      "5": CH5
+      "6": INH
+      "7": VEE
+      "8": VSS
+      "9": C
+      "10": B
+      "11": A
+      "12": CH3
+      "13": CH0
+      "14": CH1
+      "15": CH2
+      "16": VDD
+    channel_pins:
+      0: "13"
+      1: "14"
+      2: "15"
+      3: "12"
+      4: "1"
+      5: "5"
+      6: "2"
+      7: "4"
+    addr_pins:
+      A: "11"
+      B: "10"
+      C: "9"
+    com_pin: "3"
+    vdd_pin: "16"
+    vss_pin: "8"
+    vee_pin: "7"
+    inh_pin: "6"
+
+  header_1x8:
+    display: 1×8 2.54mm 排针
+    lcsc: C492407
+    mpn: PZ254V-11-08P
+    value: 1x8P 2.54mm
+    footprint: HDR-1X8-2.54
+    manufacturer: XFCN
+    pin_count: 8
+
+  header_1x15:
+    display: 1×15 2.54mm 排针
+    lcsc: C53200703
+    mpn: XY-PZ254V-11-15P
+    value: 1x15P 2.54mm
+    footprint: HDR-1X15-2.54
+    manufacturer: XYECONN
+    alternate_lcsc: C41375938
+    alternate_mpn: HC-PZ254-11.5L-1x15PZ
+    pin_count: 15
+
+  res_10k:
+    display: 10kΩ 0603 电阻
+    lcsc: C25804
+    mpn: 0603WAF1002T5E
+    value: 10kΩ
+    footprint: R0603
+    manufacturer: UNI-ROYAL
+    pin_count: 2
+
+  cap_100n:
+    display: 100nF 0603 电容
+    lcsc: C14663
+    mpn: CC0603KRX7R9BB104
+    value: 100nF
+    footprint: C0603
+    manufacturer: YAGEO
+    pin_count: 2

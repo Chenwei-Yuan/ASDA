@@ -1,0 +1,207 @@
+"""命令行入口：python -m arrayboard ..."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from .agent import spec_from_text
+from .backend import RunResult
+from .lceda import LcedaBackend
+from .mock import MockBackend
+from .netlist import verify_netlist
+from .planner import build_plan
+from .spec import SpecError, load_spec
+
+
+def _add_spec_arg(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("spec", help="YAML 规格文件路径")
+
+
+def _backend(args) -> object:
+    if args.backend == "mock":
+        return MockBackend(root=args.out)
+    return LcedaBackend(cli=args.cli, headless=args.headless, with_pcb=args.pcb)
+
+
+def _print_result(result: RunResult) -> None:
+    print(result.summary())
+    if result.errors:
+        print("错误：")
+        for item in result.errors:
+            print(f"  - {item}")
+    if result.artifacts:
+        print("产物：")
+        for name, path in sorted(result.artifacts.items()):
+            print(f"  - {name}: {path}")
+    if result.netlist_errors:
+        print("网表比对问题：")
+        for item in result.netlist_errors[:20]:
+            print(f"  - {item}")
+    if result.drc_violations:
+        print("DRC 违规：")
+        for item in result.drc_violations[:20]:
+            print(f"  - {item}")
+
+
+def cmd_doctor(args) -> int:
+    info = LcedaBackend(cli=args.cli).doctor()
+    print(json.dumps(info, ensure_ascii=False, indent=2))
+    return 0 if info.get("ok") and info.get("connected") else 1
+
+
+def cmd_plan(args) -> int:
+    spec = load_spec(args.spec)
+    plan = build_plan(spec, config_dir=args.config)
+    data = plan.to_dict()
+    if args.json_out:
+        Path(args.json_out).write_text(
+            json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    print(f"工程：{spec.title}（{spec.name}）")
+    print(
+        f"阵列：{spec.rows}×{spec.cols}，{spec.electrode_count} 条电极，"
+        f"{spec.crosspoints} 个交叉点"
+    )
+    print(
+        f"扫描：{spec.row_muxes} 颗行 mux + {spec.col_muxes} 颗列 mux；"
+        f"连接器 {spec.connector_count} 个"
+    )
+    print(
+        f"统计：器件 {plan.meta['component_count']}，连接 {plan.meta['connection_count']}，"
+        f"网络 {plan.meta['net_count']}，BOM {plan.meta['bom_lines']} 行"
+    )
+    print("BOM：")
+    for item in plan.bom:
+        print(
+            f"  - {item['lcsc']:>8}  {item['mpn']:<24} "
+            f"×{item['quantity']:<2} {','.join(item['refs'])}"
+        )
+    return 0
+
+
+def cmd_run(args) -> int:
+    spec = load_spec(args.spec)
+    plan = build_plan(spec, config_dir=args.config)
+    backend = _backend(args)
+    result = backend.run(plan, Path(args.project_dir) if args.project_dir else None)
+    _print_result(result)
+    return 0 if result.ok else 1
+
+
+def cmd_run_all(args) -> int:
+    specs_dir = Path(args.specs_dir)
+    files = sorted(specs_dir.glob("*.yaml"))
+    if not files:
+        print(f"没有找到规格：{specs_dir}")
+        return 1
+    failures = 0
+    for path in files:
+        print(f"\n=== {path.name} ===")
+        spec = load_spec(path)
+        plan = build_plan(spec, config_dir=args.config)
+        backend = _backend(args)
+        result = backend.run(plan, None)
+        print(result.summary())
+        if not result.ok:
+            failures += 1
+            for item in result.errors:
+                print(f"  - {item}")
+    print(f"\n共 {len(files)} 个案例，失败 {failures} 个")
+    return 0 if failures == 0 else 1
+
+
+def cmd_parse(args) -> int:
+    spec = spec_from_text(args.text, args.out, use_llm=args.llm)
+    print(f"已生成规格：{args.out}")
+    print(
+        f"{spec.rows}×{spec.cols}，{spec.board.width_mm}×{spec.board.height_mm} mm，"
+        f"宿主 {spec.host.board}"
+    )
+    return 0
+
+
+def cmd_verify(args) -> int:
+    spec = load_spec(args.spec)
+    plan = build_plan(spec, config_dir=args.config)
+    text = Path(args.netlist).read_text(encoding="utf-8", errors="replace")
+    errors = verify_netlist(plan, text)
+    if errors:
+        print(f"FAIL：{len(errors)} 个问题")
+        for item in errors:
+            print(f"  - {item}")
+        return 1
+    print("PASS：网表与规划一致")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="arrayboard",
+        description="阵列板 Copilot：柔性触觉阵列读出板自动设计 Agent",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("doctor", help="检查 lceda-pro 是否连接编辑器")
+    p.add_argument("--cli", default=None)
+    p.set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser("plan", help="只做电气规划，不碰 EDA")
+    _add_spec_arg(p)
+    p.add_argument("--config", default=None, help="config 目录")
+    p.add_argument("--json-out", default=None)
+    p.set_defaults(func=cmd_plan)
+
+    p = sub.add_parser("run", help="生成一个案例")
+    _add_spec_arg(p)
+    p.add_argument("--backend", choices=["mock", "lceda"], default="mock")
+    p.add_argument("--config", default=None)
+    p.add_argument("--out", default=None, help="mock 输出根目录")
+    p.add_argument("--project-dir", default=None, help="mock 指定工程目录")
+    p.add_argument("--cli", default=None)
+    p.add_argument("--headless", action="store_true")
+    p.add_argument("--pcb", action="store_true", help="lceda 后端额外跑 PCB 阶段")
+    p.set_defaults(func=cmd_run)
+
+    p = sub.add_parser("run-all", help="跑 specs 目录下全部案例")
+    p.add_argument("--specs-dir", default="specs")
+    p.add_argument("--backend", choices=["mock", "lceda"], default="mock")
+    p.add_argument("--config", default=None)
+    p.add_argument("--out", default=None)
+    p.add_argument("--cli", default=None)
+    p.add_argument("--headless", action="store_true")
+    p.add_argument("--pcb", action="store_true")
+    p.set_defaults(func=cmd_run_all)
+
+    p = sub.add_parser("parse", help="自然语言 -> YAML 规格")
+    p.add_argument("text")
+    p.add_argument("--out", required=True)
+    p.add_argument("--llm", action="store_true")
+    p.set_defaults(func=cmd_parse)
+
+    p = sub.add_parser("verify", help="用已有网表核对规划")
+    _add_spec_arg(p)
+    p.add_argument("netlist")
+    p.add_argument("--config", default=None)
+    p.set_defaults(func=cmd_verify)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return int(args.func(args))
+    except SpecError as exc:
+        print(f"规格错误：{exc}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("已中断", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
