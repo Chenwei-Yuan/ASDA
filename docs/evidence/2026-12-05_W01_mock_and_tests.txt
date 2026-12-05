@@ -15,3 +15,38 @@
 [PASS] backend=mock project=build\mock\tactile-16x16-nano drc=True netlist_errors=0 artifacts=6
 
 共 3 个案例，失败 0 个
+
+## JS 语法检查（node new Function 编译）
+OK create.js
+OK export.js
+OK pcb.js
+OK place.js
+OK probe.js
+
+## 自然语言解析
+已生成规格：build/generated.yaml
+8×8，50.0×35.0 mm，宿主 nano
+工程：8×8 触觉阵列读出板（tactile-8x8-nano）
+阵列：8×8，16 条电极，64 个交叉点
+扫描：1 颗行 mux + 1 颗列 mux；连接器 2 个
+统计：器件 9，连接 65，网络 25，BOM 5 行
+BOM：
+  -  C492407  PZ254V-11-08P            ×2  J1,J2
+  -   C21379  CD4051BM96               ×2  U1,U2
+  -   C14663  CC0603KRX7R9BB104        ×2  C1,C2
+  -   C25804  0603WAF1002T5E           ×1  R1
+  - C53200703  XY-PZ254V-11-15P         ×2  JH1,JH2
+
+## 最终回归
+...............................s                                         [100%]
+
+=== 04x04_nano.yaml ===
+[PASS] backend=mock project=build\mock\tactile-4x4-nano drc=True netlist_errors=0 artifacts=6
+
+=== 08x08_nano.yaml ===
+[PASS] backend=mock project=build\mock\tactile-8x8-nano drc=True netlist_errors=0 artifacts=6
+
+=== 16x16_nano.yaml ===
+[PASS] backend=mock project=build\mock\tactile-16x16-nano drc=True netlist_errors=0 artifacts=6
+
+共 3 个案例，失败 0 个
