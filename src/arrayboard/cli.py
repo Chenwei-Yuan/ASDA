@@ -100,18 +100,18 @@ def _plan_for_run(args, path: str | Path) -> DesignPlan:
 
 
 def _reopen_generated(args, backend, plan: DesignPlan, result: RunResult) -> bool:
-    if not result.ok or not args.reopen:
+    if not (args.reopen or args.pcb) or (not result.ok and "pcb" not in result.artifacts):
         return result.ok
     reopened = backend.reopen(
         plan, Path(result.artifacts["project"]), output_root=Path(result.project_dir) / "reopen",
     )
     _print_result(reopened)
-    return reopened.ok
+    return result.ok and reopened.ok
 
 
 def cmd_reopen(args) -> int:
     plan = build_plan(load_spec(args.spec), config_dir=args.config)
-    backend = LcedaBackend(cli=args.cli, headless=not args.visible, root=args.out)
+    backend = LcedaBackend(cli=args.cli, headless=not args.visible, root=args.out, with_pcb=args.pcb)
     result = backend.reopen(plan, Path(args.manifest), page_source=args.page)
     _print_result(result)
     return 0 if result.ok else 1
@@ -200,7 +200,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--project-dir", default=None, help="指定输出目录（真实模式从此目录下创建独立案例）")
     p.add_argument("--cli", default=None)
     p.add_argument("--headless", action="store_true")
-    p.add_argument("--pcb", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--pcb", action="store_true", help="生成未布线 PCB，保存后独立重开并核对")
     p.add_argument("--reopen", action="store_true", help="从归档独立重开并复验真实网表和 DRC")
     p.set_defaults(func=cmd_run)
 
@@ -211,7 +211,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", default=None)
     p.add_argument("--cli", default=None)
     p.add_argument("--headless", action="store_true")
-    p.add_argument("--pcb", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--pcb", action="store_true", help="生成未布线 PCB，保存后独立重开并核对")
     p.add_argument("--reopen", action="store_true", help="逐一从归档独立重开并复验")
     p.set_defaults(func=cmd_run_all)
 
@@ -223,6 +223,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cli", help="EDA CLI 可执行文件路径")
     p.add_argument("--config", help="器件配置目录")
     p.add_argument("--visible", action="store_true", help="使用可见编辑器会话")
+    p.add_argument("--pcb", action="store_true", help="同时重开并核对关联的 PCB")
     p.set_defaults(func=cmd_reopen)
 
     p = sub.add_parser("parse", help="自然语言 -> YAML 规格")
@@ -245,6 +246,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if getattr(args, "reopen", False) and args.backend != "lceda":
         parser.error("--reopen 需要 --backend lceda")
+    if getattr(args, "pcb", False) and getattr(args, "backend", "lceda") != "lceda":
+        parser.error("--pcb 需要 --backend lceda")
     try:
         return int(args.func(args))
     except SpecError as exc:

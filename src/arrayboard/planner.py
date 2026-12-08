@@ -259,6 +259,7 @@ def build_plan(spec: DesignSpec, config_dir: str | Path | None = None) -> Design
         "row_muxes": spec.row_muxes,
         "col_muxes": spec.col_muxes,
         "mux_count": spec.mux_count,
+        "mux_pins": {"supply": str(mux_part["vdd_pin"]), "inhibit": str(mux_part["inh_pin"])},
         "connector_count": spec.connector_count,
         "component_count": len(components),
         "connection_count": len(connections),

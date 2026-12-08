@@ -15,10 +15,11 @@ from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from time import perf_counter
+from time import perf_counter, sleep
 from typing import Any
 from uuid import uuid4
 
+from . import pcb
 from .archive import archive_target
 from .backend import RunResult, finalize_run
 from .netlist import parse_protel2, parse_protel2_parts, render_protel2, verify_netlist
@@ -248,12 +249,108 @@ class LcedaBackend:
             else:
                 checks[relative] = value
         generated_page = page_path.relative_to(project).as_posix()
+        invalid = {file for file, value in checks.items()
+                   if value.get("ok") is not True or value.get("summary", {}).get("error") != 0}
+        pcb_source = target.get("pcbSource")
+        compatibility = []
+        if pcb_source in invalid:
+            compatibility = pcb.editor_format_findings(checks[pcb_source], target["pcbId"])
+            if compatibility:
+                invalid.remove(pcb_source)
         return {
-            "ok": all(value.get("ok") is True and value.get("summary", {}).get("error") == 0
-                      for value in checks.values()),
+            "ok": not invalid, "strict_ok": not invalid and not compatibility,
+            "pcb_editor_metadata_findings": compatibility, "generated_pcb": pcb_source,
             "manifest": manifest.name, "generated_page": generated_page, "checks": checks,
             "explanations": FORMAT_EXPLANATIONS,
         }
+
+    def _pcb_generate(self, session, temp, project, name, plan, target, directory, artifacts, log):
+        if plan.spec.board.width_mm < pcb.NANO_ENVELOPE:
+            raise LcedaError(f"板框过小：Nano 横向模块至少需要 {pcb.NANO_ENVELOPE:g} mm")
+        link = self._invoke(session, temp, "pcb_link", target, log, timeout=60)
+        request = {"target": {**target, **link}, "boardSpec": plan.to_dict()["spec"]["board"]}
+        synced = self._invoke(session, temp, "pcb", {**request, "phase": "sync"}, log, timeout=90)
+        artifacts["pcb_sync"] = str(write_json(directory / "pcb_sync.json", synced))
+        comparison = pcb.synchronization(plan, synced)
+        if synced["errors"] or not comparison["ok"]:
+            write_json(directory / "pcb_sync_diff.json", comparison)
+            raise LcedaError("PCB 同步失败：" + "；".join(synced["errors"] + comparison["errors"]))
+        positions = pcb.initial_layout(plan, synced)
+        layout = self._invoke(session, temp, "pcb", {
+            **request, "phase": "layout", "positions": positions,
+        }, log, timeout=120, externalized={"png": "pcb.png"})
+        layout["geometries"] = synced["geometries"]
+        errors = self._pcb_reports(plan, layout, directory, artifacts)
+        if layout.get("saved") is True:
+            link_on_disk = self._wait_pcb_source(project / (name + ".eprj3"), target, layout)
+            artifacts["pcb_persist"] = str(write_json(directory / "pcb_persist.json", link_on_disk))
+            if not link_on_disk["ok"]:
+                errors.append("PCB 落盘失败，详见 pcb_persist.json")
+            else:
+                target["pcbSource"] = link_on_disk["pcbSource"]
+                target["pcbId"] = link_on_disk["pcbId"]
+        return errors
+
+    @staticmethod
+    def _wait_pcb_source(manifest, target, layout):
+        deadline = perf_counter() + 12
+        report = {"ok": False}
+        while perf_counter() < deadline:
+            try:
+                link = pcb.archive_pcb(manifest, target["schematicId"])
+                source = manifest.parent / link["pcbSource"]
+                if any(link[key] != layout["identity"][key] for key in ("boardId", "pcbId", "pcbName")):
+                    raise ValueError("PCB 清单和编辑器的 Board 归属不一致")
+                if not pcb.persisted_placement(source, link["pcbId"], layout.get("components", [])):
+                    raise ValueError("磁盘源文件尚未反映编辑器内器件位置")
+                return {"ok": True, **link, "bytes": source.stat().st_size}
+            except (ValueError, OSError) as exc:
+                report["error"] = str(exc)
+                sleep(0.25)
+        return report
+
+    @staticmethod
+    def _pcb_reports(plan, data, directory, artifacts):
+        errors = [f"PCB {data['stage']}：{error}" for error in data["errors"]]
+        png = data.pop("png", None)
+        if png:
+            path = directory / "pcb.png"
+            try:
+                image = base64.b64decode(png, validate=True)
+                if not image.startswith(b"\x89PNG\r\n\x1a\n"):
+                    raise ValueError("缺少 PNG 文件头")
+                path.write_bytes(image)
+                artifacts["pcb_png"] = str(path)
+            except (ValueError, OSError) as exc:
+                errors.append(f"PCB 渲染图写入失败：{exc}")
+        artifacts["pcb_actual"] = str(write_json(directory / "pcb_actual.json", data))
+        comparison = pcb.synchronization(plan, data)
+        parts = comparison.pop("parts")
+        pads = comparison.pop("pad_map")
+        artifacts["pcb_parts"] = str(write_json(directory / "pcb_parts.json", parts))
+        artifacts["pcb_pad_map"] = str(write_json(directory / "pcb_pad_map.json", pads))
+        artifacts["pcb_net_diff"] = str(write_json(directory / "pcb_net_diff.json", comparison))
+        errors.extend(comparison["errors"])
+        outline = pcb.board_checks(plan, data)
+        artifacts["pcb_outline"] = str(write_json(directory / "pcb_outline.json", outline))
+        if not outline["ok"]:
+            errors.append("实际 PCB 板框或铜层与 YAML 不一致")
+        drc = pcb.drc_checks(data)
+        artifacts["pcb_drc"] = str(write_json(directory / "pcb_drc.json", drc))
+        if not drc["ok"]:
+            errors.append(f"PCB DRC 有 {len(drc['unexplained'])} 条未解释违规或结果不完整")
+        if comparison["ok"]:
+            try:
+                models = pcb.footprint_models(plan, data)
+                issues, nano, mechanical = pcb.layout_checks(plan, models, data["components"])
+                errors.extend(issues)
+                artifacts["pcb_nano"] = str(write_json(directory / "pcb_nano.json", nano))
+                artifacts["pcb_layout"] = str(write_json(directory / "pcb_layout.json", {
+                    "ok": not issues, "errors": issues, **mechanical,
+                }))
+            except ValueError as exc:
+                errors.append(str(exc))
+        return errors
 
     def run(self, plan: DesignPlan, project_dir: Path | None = None) -> RunResult:
         start = perf_counter()
@@ -272,13 +369,12 @@ class LcedaBackend:
         format_report = {"ok": False, "status": "not_run"}
         session = None
         project = None
+        target = None
 
         try:
             if plan.spec.source_path:
                 retain_input(plan.spec.source_path, directory)
                 artifacts["input"] = str(directory / "input.yaml")
-            if self.with_pcb:
-                raise LcedaError("V0.1.1 只执行原理图生成，--pcb 留待后续版本。")
             environment = self.doctor(log)
             artifacts["environment"] = str(write_json(directory / "environment.json", environment))
             if not environment["ok"]:
@@ -338,6 +434,13 @@ class LcedaBackend:
                 artifacts["bom_check"] = str(write_json(directory / "bom_check.json", part_check))
                 errors.extend(part_check["errors"])
 
+                if self.with_pcb and not errors:
+                    if not netlist or verify_netlist(plan, netlist):
+                        errors.append("原理图网表核对失败，无法进行 PCB 同步")
+                    else:
+                        errors.extend(self._pcb_generate(
+                            session, temp, project, name, plan, target, directory, artifacts, log,
+                        ))
                 format_report = self._format_checks(project, name, target, log)
         except (OSError, LcedaError, KeyError, ValueError) as exc:
             errors.append(str(exc))
@@ -352,6 +455,8 @@ class LcedaBackend:
                     snapshot = directory / "project"
                     shutil.copytree(project, snapshot)
                     artifacts["project"] = str(snapshot / (name + ".eprj3"))
+                    if target and target.get("pcbSource"):
+                        artifacts["pcb"] = str(snapshot / target["pcbSource"])
                     if format_report.get("generated_page"):
                         artifacts["schematic"] = str(snapshot / format_report["generated_page"])
                 except OSError as exc:
@@ -378,6 +483,8 @@ class LcedaBackend:
 
         try:
             request = archive_target(manifest, page_source)
+            if self.with_pcb:
+                request.update(pcb.archive_pcb(manifest, request["schematicId"]))
             environment = self.doctor(log)
             if not environment["ok"]:
                 raise LcedaError(environment["error"])
@@ -404,6 +511,17 @@ class LcedaBackend:
                     session, Path(temp), "reopen", request, log, timeout=60,
                     externalized={"netlist": "netlist.net"},
                 )
+                if self.with_pcb and checkpoint.get("ok") is True:
+                    request["projectId"] = checkpoint["projectId"]
+                    readback = self._invoke(session, Path(temp), "pcb", {
+                        "target": request, "phase": "reopen",
+                    }, log, timeout=90)
+                    errors.extend(self._pcb_reports(plan, readback, directory, artifacts))
+                    artifacts["pcb_reopen"] = str(write_json(directory / "pcb_reopen.json", {
+                        "ok": not errors, "session": session, "manifest": str(manifest),
+                        "checkpoint": {k: v for k, v in checkpoint.items() if k not in {"netlist", "drc"}},
+                        "identity": readback.get("identity"), "errors": errors,
+                    }))
             if isinstance(checkpoint.get("netlist"), str):
                 netlist = checkpoint["netlist"]
             drc = checkpoint.get("drc")
@@ -501,7 +619,16 @@ class LcedaBackend:
                 code = problem["code"]
                 explanation = FORMAT_EXPLANATIONS.get(code, problem.get("hint") or "")
                 notes.append(f"格式 {file} {problem['severity']} {code} · {problem['message']}。{explanation}")
-        notes += [f"工程格式：{'PASS' if format_report['ok'] else 'FAIL'}", f"运行时间：{elapsed:.3f} s", *errors]
+        if format_report.get("pcb_editor_metadata_findings"):
+            notes.append("严格 PCB 格式检查报告了 EDA 写出的 5 条显示元数据缺项。板级数据核对和独立重开另行执行。")
+        if self.with_pcb and (directory / "pcb_drc.json").is_file():
+            pcb_rule = json.loads((directory / "pcb_drc.json").read_text(encoding="utf-8"))
+            notes.append(f"PCB DRC 未布线提示 {pcb_rule['expected_unrouted']} 条，"
+                         f"未解释违规 {len(pcb_rule['unexplained'])} 条。")
+        format_status = "PASS" if format_report["ok"] else "FAIL"
+        if format_report.get("pcb_editor_metadata_findings"):
+            format_status = "严格校验有显示元数据缺项" if format_report["ok"] else "FAIL"
+        notes += [f"工程格式：{format_status}", f"运行时间：{elapsed:.3f} s", *errors]
         violations = []
         for issue in drc if valid_drc else []:
             rule = issue.get("rule", "")

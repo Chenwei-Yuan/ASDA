@@ -42,7 +42,7 @@ except ImportError:
     package = None
 print(json.dumps({
     "ok": sys.version_info[:2] == (3, 12) and sys.implementation.name == "cpython"
-    and sys.prefix != sys.base_prefix and package == "0.1.1" and all(x["ok"] for x in deps.values()),
+    and sys.prefix != sys.base_prefix and package == "0.2.1" and all(x["ok"] for x in deps.values()),
     "version": sys.version.split()[0], "executable": sys.executable,
     "virtualenv": sys.prefix != sys.base_prefix, "arrayboard": package, "dependencies": deps,
 }))

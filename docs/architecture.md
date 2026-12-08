@@ -1,4 +1,4 @@
-# 阵列板 Copilot V0.1 架构
+# 阵列板 Copilot V0.2.1 架构
 
 ```text
 YAML → 规格校验 → 电气规划 → 真实器件匹配 → EDA 原理图
@@ -44,3 +44,21 @@ Windows CLI 的 JSON 由 Python 直接读 UTF-8，或由 `scripts/lceda.ps1` 使
 读取 EPRJ3 清单与生成报告，定位文件、所属原理图 UUID 和图页 UUID。CLI 新会话的路径必须与清单一致。使用明确的路径等待工程树，兼顾渲染器尚未初始化时就绪接口快速返回的情形。就绪后以清单的图页 UUID 打开并激活文档，核对当前工程和页的身份，再等待画布一致。随后从 EDA 分别导出真实 Protel2 和完整 DRC，网表与规划逐网络比对。工程等待最多 8 次、25 秒，画布等待上限 15 秒，JS 调用预算 60 秒。会话关闭与各阶段原始结果均留档。
 
 PowerShell 7 从 EDA CLI 的原始标准输出文件按 UTF-8 读取 JSON。调用通过结构化参数和 Windows 参数转义传递路径，并设置 CLI 进程超时。初始化时以项目目录为工作目录安装 editable 包，显式保存依赖版本。
+
+
+## V0.2.1 PCB 工程
+
+```text
+已核对的原理图 → 新建 PCB → 按实体 UUID 关联 Board → 导入变更
+   → 回读器件、焊盘、网络、工程库封装 → 计算初始摆放
+   → 写板框、铜层和坐标 → 保存并读回 PCB 源文件 → 归档
+   → 新 CLI 会话独立打开相同 Board 的原理图与 PCB → 复验
+```
+
+原理图沿用现有生成路径。先保存原理图，再以 `dmt_Pcb.createPcb` 创建游离 PCB，用 `dmt_Board.createBoard(schematicId, pcbId)` 显式绑定。根据 API 回读的 Board 与工程内清单双向核对 UUID。编辑器自动附带的模板 Board 和空白 PCB 保留。目标 PCB 由清单中的关联确定。
+
+`pcb_Document.importChanges(schematicId, true)` 在当前活动 PCB 非交互同步。`pcb_PrimitiveComponent.getAll` 和 `getAllPinsByPrimitiveId` 提供实际器件和焊盘归属，用 `pcb_Net.getAllNets` 核对网络集合。每个连接按位号、针号和网络精确比对，未连原理图引脚在 PCB 须为空网。读取实际工程库封装的包围盒和焊盘几何，供布局和回读校验共用。
+
+板框为 OUTLINE 层闭合矩形，坐标用 mil，1 mil 等于 0.0254 mm。铜层数按 YAML 写入。读取已启用的信号层验证板层，`getAllLayers` 同时包含禁用的内层定义，所以只统计启用项。初始布局使用顶层、0.50 mm 器件距板边和 0.25 mm 封装包围盒间距。行列 MUX 各自邻近去耦，分压电阻归入行扫描区。电极接口沿上边和右边布置，面向相应边缘预留插拔方向。适配 A000005 的 Nano 排母按同一机械组放置，逐针核查排距、针距、孔径和 USB 侧。45×18 mm 宿主包络之外，沿 USB 口预留 10 mm 宽的插拔走廊，该值是布局裕量。
+
+`pcb_Document.save` 返回后在 12 秒内从磁盘读取 PCB 文档头和实际器件位置。归档再用新的会话核对关联、真实 PCB 器件、坐标、铜层、板框、网络与 DRC。采集原始 `checkDetailed` 返回及实际飞线列表。`No Connection` 只有归属实际已命名飞线网络时才计为预期未布线。规则检查失败项或其他告警会让 PCB 验收失败。 [嘉立创EDA CLI 文档](https://prodocs.lceda.cn/cn/api/guide/cli.html)
