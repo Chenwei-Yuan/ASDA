@@ -1,28 +1,12 @@
-// 建立会话后：创建 .eprj3 工程并返回工程目录。
-const a = __CLI__.args;
-const friendly = a.friendlyName;
-const slug = a.slug;
-const description = a.description || '';
-
-const uuid = await eda.dmt_Project.createProject(
-	friendly,
-	slug,
-	undefined,
-	undefined,
-	description,
-	undefined,
-	EDMT_ProjectFileFormat.EPRJ3
+// request is serialized by the Python backend into the invocation file.
+const { name, description } = request;
+const projectId = await eda.dmt_Project.createProject(
+    name, name, undefined, undefined, description, undefined, EDMT_ProjectFileFormat.EPRJ3
 );
-if (!uuid) {
-	throw new Error('createProject 返回 undefined，工程创建失败');
-}
-
-await eda.dmt_Project.openProject(uuid);
-await new Promise((r) => setTimeout(r, 3000));
-
-const info = await eda.dmt_Project.getCurrentProjectInfo();
+if (!projectId) throw new Error("createProject returned no project UUID");
 const roots = await eda.sys_FileSystem.getProjectsPaths();
-const root = String(roots[0]).replace(/\\/g, '/').replace(/\/$/, '');
-const projectDir = root + '/' + friendly + '/';
+if (!roots?.length) throw new Error("EDA returned no project storage roots");
+const projectDirs = roots.map(root => root.replace(/\\/g, "/").replace(/\/$/, "") + "/" + name);
 
-return { uuid, projectDir, info };
+// Return the UUID and paths before opening the project so later failures retain its identity.
+return { projectId, projectDirs };

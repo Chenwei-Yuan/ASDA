@@ -1,164 +1,175 @@
-// 放置器件、写位号、按引脚坐标放网络端口/电源地标识，保存并跑原理图 DRC。
-// 入参：__CLI__.args = { plan, projectDir }
-const a = __CLI__.args;
-const plan = a.plan;
+const { target, components, pinsByRef } = request;
+const { projectId, schematicName, pageName } = target;
+const location = { projectId, schematicName, pageName };
+const info = await eda.dmt_Project.getCurrentProjectInfo();
+if (info?.uuid !== projectId) throw new Error("active project differs from the generated project");
 
-if (!plan || !plan.components) {
-	throw new Error('缺少 plan.components');
+function requireValue(result, stage) {
+    if (!result?.ok || result.value === undefined) {
+        throw new Error(stage + ": " + JSON.stringify(result));
+    }
+    return result.value;
 }
-
-const sysLib = await eda.lib_LibrariesList.getSystemLibraryUuid();
-const deviceCache = {};
 
 async function resolveDevice(comp) {
-	const key = comp.lcsc || comp.mpn;
-	if (deviceCache[key]) return deviceCache[key];
-
-	let items = [];
-	if (comp.lcsc) {
-		items = await eda.lib_Device.searchByProperties(
-			{ supplierId: comp.lcsc },
-			undefined,
-			undefined,
-			undefined,
-			5,
-			1
-		);
-	}
-	if ((!items || !items.length) && comp.alternate_lcsc) {
-		items = await eda.lib_Device.searchByProperties(
-			{ supplierId: comp.alternate_lcsc },
-			undefined,
-			undefined,
-			undefined,
-			5,
-			1
-		);
-	}
-	if ((!items || !items.length) && comp.mpn) {
-		items = await eda.lib_Device.search(comp.mpn);
-	}
-	if ((!items || !items.length) && comp.alternate_mpn) {
-		items = await eda.lib_Device.search(comp.alternate_mpn);
-	}
-	if (!items || !items.length) {
-		throw new Error('器件库找不到：' + (comp.lcsc || '') + ' / ' + (comp.mpn || ''));
-	}
-
-	const item = items[0];
-	const dev = {
-		libraryType: '3',
-		libraryUuid: item.libraryUuid || sysLib,
-		uuid: item.uuid
-	};
-	deviceCache[key] = dev;
-	return dev;
+    const candidates = await eda.lib_Device.search(comp.lcsc, undefined, undefined, undefined, 25, 1);
+    const matches = (candidates || []).map(item => ({
+        item,
+        lcsc: item.otherProperty?.["Supplier Part"],
+        mpn: item.otherProperty?.["Manufacturer Part"],
+        value: item.otherProperty?.Value,
+        footprint: item.footprint?.name,
+    }));
+    const exact = matches.filter(candidate =>
+        candidate.lcsc === comp.lcsc && candidate.mpn === comp.mpn
+        && candidate.footprint === comp.footprint
+        && (comp.library_value == null || candidate.value === comp.library_value)
+    );
+    if (exact.length !== 1 || !exact[0].item.symbol?.uuid) {
+        const observed = matches.map(({ item, ...identity }) => ({ name: item.name, ...identity }));
+        throw new Error("PART_MATCH " + JSON.stringify({
+            ref: comp.ref, lcsc: comp.lcsc, mpn: comp.mpn, footprint: comp.footprint,
+            value: comp.library_value, exactCount: exact.length, candidates: observed,
+        }));
+    }
+    console.log("PART_MATCH " + JSON.stringify({ role: comp.part, lcsc: comp.lcsc, mpn: comp.mpn, footprint: comp.footprint }));
+    const item = exact[0].item;
+    const { uuid, libraryUuid } = item.symbol;
+    const symbol = await eda.lib_Symbol.get(uuid, libraryUuid);
+    const units = symbol?.subPartNames?.length ? symbol.subPartNames : [undefined];
+    const unitGeometries = [];
+    for (const unit of units) {
+        const geometry = await eda.lib_Symbol.getGeometry(uuid, libraryUuid, unit);
+        if (!geometry?.pins?.length || !geometry.fullBBox) {
+            throw new Error("missing symbol geometry for " + comp.mpn + " " + (unit || ""));
+        }
+        unitGeometries.push({ unit, geometry });
+    }
+    const pins = new Set(unitGeometries.flatMap(({ geometry }) =>
+        geometry.pins.map(pin => String(pin.pinNumber))
+    ));
+    const standardPinNumbers = Array.from({ length: comp.pin_count }, (_, index) => String(index + 1));
+    if (pins.size !== comp.pin_count || standardPinNumbers.some(pin => !pins.has(pin))) {
+        throw new Error("symbol pin mismatch " + comp.mpn + ": " + [...pins].join(","));
+    }
+    return { item, unitGeometries };
 }
 
-const info = await eda.dmt_Project.getCurrentProjectInfo();
-const pageUuid = info.data[0].schematic.page[0].uuid;
-await eda.dmt_EditorControl.openDocument(pageUuid);
-await new Promise((r) => setTimeout(r, 2500));
+const catalog = new Map();
+const jobs = [];
+for (const comp of components) {
+    if (!catalog.has(comp.part)) catalog.set(comp.part, await resolveDevice(comp));
+    const { item, unitGeometries } = catalog.get(comp.part);
+    for (const unit of unitGeometries) jobs.push({ comp, item, ...unit });
+}
 
-const pinIndex = {};
+// Compact shelf layout using library bounds. Tall connector symbols share a
+// shelf while short passive parts occupy the remaining space.
+const snapUp = value => Math.ceil(value / 10) * 10;
+const stub = 50;
+const steps = { left: [-stub, 0], right: [stub, 0], top: [0, stub], bottom: [0, -stub] };
+const cells = jobs.map(job => {
+    const { fullBBox: box, pins } = job.geometry;
+    const verticalPins = pins.some(pin => pin.side === "top" || pin.side === "bottom");
+    const marginY = verticalPins ? 70 : 25;
+    return {
+        ...job, box, marginY, width: snapUp(box.maxX - box.minX + 120),
+        height: snapUp(box.maxY - box.minY + 2 * marginY),
+    };
+}).sort((a, b) => b.height - a.height);
+// A new EDA page uses the A4 frame. Reserve the title block in the
+// lower-right corner and arrange rows from the upper margin down.
+let left = 40, top = 790, shelfHeight = 0;
+for (const cell of cells) {
+    let bottom = top - Math.max(shelfHeight, cell.height);
+    if (left + cell.width > (bottom < 220 ? 450 : 1080)) {
+        left = 40;
+        top -= shelfHeight;
+        shelfHeight = 0;
+        bottom = top - cell.height;
+    }
+    if (bottom < 40 || left + cell.width > (bottom < 220 ? 450 : 1080)) {
+        throw new Error("symbols do not fit in the default A4 drawing area");
+    }
+    cell.x = snapUp(left + 55 - cell.box.minX);
+    cell.y = snapUp(top - cell.marginY - cell.box.maxY - 10);
+    left += cell.width;
+    shelfHeight = Math.max(shelfHeight, cell.height);
+}
+const allWires = [];
+const allPins = [];
 const placed = [];
+const wiredPins = new Set();
+const nc = [];
 
-for (const comp of plan.components) {
-	const dev = await resolveDevice(comp);
-	const created = await eda.sch_PrimitiveComponent.create(
-		dev,
-		comp.x,
-		comp.y,
-		undefined,
-		comp.rotation || 0,
-		false,
-		true,
-		true
-	);
-	if (!created) {
-		throw new Error('放置失败：' + comp.ref);
-	}
-	const id = created.getState_PrimitiveId();
-	const pre = (await eda.sch_PrimitiveComponent.get(id)).getState_OtherProperty();
-	await eda.sch_PrimitiveComponent.modify(id, {
-		designator: comp.ref,
-		otherProperty: pre
-	});
+for (const { comp, item, unit, geometry, x, y } of cells) {
+    const result = requireValue(await eda.sch_SourcePrimitiveComponent.add({
+        ...location, libraryUuid: item.libraryUuid, name: item.name,
+        designator: comp.ref, x, y, ...(unit ? { subPartName: unit } : {}),
+    }), "place " + comp.ref);
+    const { primitiveId } = result;
+    if (result.designator !== comp.ref || !primitiveId) {
+        throw new Error("EDA changed the designator for " + comp.ref + ": " + JSON.stringify(result));
+    }
+    const pinOptions = { ...location, primitiveId };
+    const actualPins = requireValue(await eda.sch_SourcePin.getGeometry(pinOptions), "pins " + comp.ref);
+    // Source can return every pin of the device for each sub-unit.
+    const allowed = new Set(geometry.pins.map(pin => String(pin.pinNumber)));
+    const unitPins = actualPins.filter(pin => allowed.has(String(pin.pinNumber)));
+    if (unitPins.length !== allowed.size || new Set(unitPins.map(pin => String(pin.pinNumber))).size !== allowed.size
+        || (!unit && actualPins.length !== allowed.size)) {
+        throw new Error("placed symbol pin mismatch " + comp.ref + " " + (unit || ""));
+    }
+    const pinMap = pinsByRef[comp.ref];
+    for (const pin of unitPins) {
+        const pinNumber = String(pin.pinNumber);
+        const label = comp.ref + "-" + pinNumber;
+        const net = pinMap[pinNumber];
+        const { x: px, y: py } = pin;
+        if (!Number.isFinite(px) || !Number.isFinite(py)) throw new Error("invalid pin geometry " + label);
+        allPins.push({ px, py, label });
+        if (!net) {
+            nc.push({ ...pinOptions, pinId: pin.pinId, label });
+            continue;
+        }
+        if (wiredPins.has(label)) throw new Error("duplicate physical pin " + label);
+        wiredPins.add(label);
+        const direction = steps[pin.side];
+        if (!direction) throw new Error("unknown pin direction " + label + ": " + pin.side);
+        const [dx, dy] = direction;
+        allWires.push({ line: [px, py, px + dx, py + dy], net, label });
+    }
+    placed.push({ ref: comp.ref, primitiveId, unit, x, y, lcsc: comp.lcsc, pinCount: unitPins.length });
+}
+const requiredPins = Object.values(pinsByRef).reduce((count, map) => count + Object.keys(map).length, 0);
+if (wiredPins.size !== requiredPins) throw new Error("placed symbols do not cover all planned pins");
 
-	const pins = await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(id);
-	pinIndex[comp.ref] = {};
-	for (const p of pins) {
-		pinIndex[comp.ref][String(p.pinNumber)] = {
-			x: p.x,
-			y: p.y,
-			rotation: p.rotation || 0
-		};
-	}
-	placed.push({ ref: comp.ref, id, pins: pins.length });
+// All strokes are axis-aligned. Box intersection also detects endpoints touching.
+function bounds([x1, y1, x2, y2]) {
+    return [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)];
+}
+function intersects(a, b) {
+    return a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3];
+}
+const wireBounds = allWires.map(wire => bounds(wire.line));
+for (const [index, wire] of allWires.entries()) {
+    for (let next = index + 1; next < allWires.length; next += 1) {
+        if (intersects(wireBounds[index], wireBounds[next])) {
+            throw new Error("wire collision " + wire.label + " / " + allWires[next].label);
+        }
+    }
+    for (const pin of allPins) {
+        if (wire.label !== pin.label && intersects(wireBounds[index], [pin.px, pin.py, pin.px, pin.py])) {
+            throw new Error("wire touches a foreign pin " + wire.label + " / " + pin.label);
+        }
+    }
 }
 
-const portLog = [];
-for (const cn of plan.connections) {
-	const p = pinIndex[cn.ref] && pinIndex[cn.ref][String(cn.pin)];
-	if (!p) {
-		throw new Error('找不到引脚坐标：' + cn.ref + '-' + cn.pin);
-	}
-	let obj = null;
-	if (cn.kind === 'power') {
-		obj = await eda.sch_PrimitiveComponent.createNetFlag(
-			'Power',
-			cn.net,
-			p.x,
-			p.y,
-			0,
-			false
-		);
-	} else if (cn.kind === 'ground') {
-		obj = await eda.sch_PrimitiveComponent.createNetFlag(
-			'Ground',
-			cn.net,
-			p.x,
-			p.y,
-			0,
-			false
-		);
-	} else {
-		obj = await eda.sch_PrimitiveComponent.createNetPort(
-			'BI',
-			cn.net,
-			p.x,
-			p.y,
-			0,
-			false
-		);
-	}
-	portLog.push({
-		ref: cn.ref,
-		pin: cn.pin,
-		net: cn.net,
-		id: obj && obj.getState_PrimitiveId ? obj.getState_PrimitiveId() : null
-	});
+for (const { line, net, label } of allWires) {
+    requireValue(await eda.sch_SourcePrimitiveWire.add({ ...location, line, net }), "wire " + label);
+}
+for (const { label, ...options } of nc) {
+    requireValue(await eda.sch_SourcePin.setNoConnect({ ...options, noConnect: true }), "NC " + label);
 }
 
-await eda.sch_Document.save();
-await new Promise((r) => setTimeout(r, 8000));
-
-let violations = [];
-let drcPassed = false;
-try {
-	const verbose = await eda.sch_Drc.check(true, false, true);
-	violations = (verbose || []).map((v) => {
-		const prims = (v.primitives || []).map((p) => p.name || '').join('|');
-		return String(v.rule) + '(' + String(v.type) + '):' + prims;
-	});
-	drcPassed = await eda.sch_Drc.check(true, false, false);
-} catch (err) {
-	violations = ['DRC 调用失败：' + String(err && err.message ? err.message : err)];
-}
-
-return {
-	placed,
-	ports: portLog.length,
-	drcPassed,
-	violations
-};
+return { placed, wireCount: allWires.length, ncCount: nc.length };

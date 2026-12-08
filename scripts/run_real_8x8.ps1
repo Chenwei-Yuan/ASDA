@@ -1,20 +1,15 @@
 param(
-    [switch]$Pcb
+    [switch]$Pcb,
+    [switch]$Headless,
+    [string]$Python = 'python',
+    [string]$Cli,
+    [string]$Out
 )
 
-$ErrorActionPreference = "Stop"
-Set-Location (Join-Path $PSScriptRoot "..")
-
-Write-Host "== 检查 lceda-pro =="
-python -m arrayboard doctor
-if ($LASTEXITCODE -ne 0) {
-    Write-Host "未连接。请先启动嘉立创EDA专业版并登录。" -ForegroundColor Yellow
-    exit 1
-}
-
-$args = @("-m", "arrayboard", "run", "specs/08x08_nano.yaml", "--backend", "lceda")
-if ($Pcb) { $args += "--pcb" }
-
-Write-Host "== 生成 8×8 =="
-python @args
+Set-Location (Join-Path $PSScriptRoot '..')
+$arguments = @('run', 'specs/08x08_nano.yaml', '--backend', 'lceda')
+if ($Pcb) { $arguments += '--pcb' }
+if ($Headless) { $arguments += '--headless' }
+if ($Out) { $arguments += @('--out', $Out) }
+& (Join-Path $PSScriptRoot 'lceda.ps1') -Python $Python -Cli $Cli -Arguments $arguments
 exit $LASTEXITCODE

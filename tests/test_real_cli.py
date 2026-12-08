@@ -1,8 +1,5 @@
-"""真实 CLI 集成测试：没有安装/启动专业版时自动跳过。"""
+"""Exercise the installed editor when its CLI is discoverable."""
 
-from __future__ import annotations
-
-import shutil
 from pathlib import Path
 
 import pytest
@@ -11,40 +8,27 @@ from arrayboard.lceda import LcedaBackend
 from arrayboard.planner import build_plan
 from arrayboard.spec import load_spec
 
-ROOT = Path(__file__).resolve().parents[1]
-SPECS = ROOT / "specs"
+SPECS = Path(__file__).resolve().parents[1] / "specs"
 
 
-def _cli_available() -> bool:
-    if shutil.which("lceda-pro") or shutil.which("easyeda-pro"):
-        return True
-    return any(
-        Path(p).exists()
-        for p in (
-            r"C:\Program Files\lceda-pro\lceda-pro.exe",
-            r"C:\Program Files\EasyEDA-Pro\easyeda-pro.exe",
-        )
-    )
-
-
-pytestmark = pytest.mark.skipif(
-    not _cli_available(),
-    reason="未安装嘉立创EDA专业版 CLI，跳过真实集成测试",
-)
-
-
-def test_real_4x4_schematic(tmp_path):
-    backend = LcedaBackend(with_pcb=False)
+@pytest.fixture(scope="module")
+def connected_backend():
+    backend = LcedaBackend(headless=True)
+    if not backend.cli:
+        pytest.skip("未安装或未指定嘉立创EDA专业版 CLI")
     doctor = backend.doctor()
-    if not doctor.get("ok") or not doctor.get("connected"):
-        pytest.skip(f"lceda-pro 未连接：{doctor}")
+    assert doctor["ok"], doctor
+    return backend
 
-    spec = load_spec(SPECS / "04x04_nano.yaml")
-    plan = build_plan(spec)
-    result = backend.run(plan, tmp_path)
-    assert result.ok, result.errors
+
+@pytest.mark.parametrize("filename", ["04x04_nano.yaml", "08x08_nano.yaml", "16x16_nano.yaml"])
+def test_real_schematic(tmp_path, connected_backend, filename):
+    plan = build_plan(load_spec(SPECS / filename))
+    result = connected_backend.run(plan, tmp_path)
+    assert result.ok, result.errors + result.netlist_errors + result.drc_violations
     assert result.drc_passed is True
     assert result.netlist_errors == []
-    report = Path(result.artifacts["report"])
-    assert report.exists()
-    assert "**PASS**" in report.read_text(encoding="utf-8")
+    for artifact in ("project", "schematic", "input", "plan", "expected_netlist", "netlist", "netlist_diff",
+                     "drc", "format", "bom", "eda_bom", "pinmap", "host_pins", "log", "schematic_png"):
+        assert Path(result.artifacts[artifact]).stat().st_size > 0, artifact
+    assert "**PASS**" in Path(result.artifacts["report"]).read_text(encoding="utf-8")

@@ -11,6 +11,13 @@ hosts:
     adc_pins: [A0, A1, A2, A3, A4, A5, A6, A7]
     digital_pins:
       [D2, D3, D4, D5, D6, D7, D8, D9, D10, D11, D12, D13]
+    scan:
+      ROW:
+        address: [D2, D3, D4]
+        inhibit: [D10, D8]
+      COL:
+        address: [D5, D6, D7]
+        inhibit: [D11, D9]
     headers:
       JH1:
         part: header_1x15
@@ -27,7 +34,7 @@ hosts:
           "10": A6
           "11": A7
           "12": 5V
-          "13": GND
+          "13": RST
           "14": GND
           "15": VIN
       JH2:

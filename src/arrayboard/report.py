@@ -35,6 +35,8 @@ def write_pinmap_csv(plan: DesignPlan, path: str | Path) -> Path:
         "enable_net",
         "host_addr",
         "host_enable",
+        "selected_inh",
+        "deselected_inh",
     ]
     rows = [[row.get(key, "") for key in header] for row in plan.pinmap]
     _write_csv(path, header, rows)
@@ -79,12 +81,14 @@ def write_acceptance_report(
     netlist_errors: list[str],
     artifacts: dict[str, str],
     notes: list[str] | None = None,
+    run_errors: list[str] | None = None,
+    netlist_checked: bool = True,
 ) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     meta = plan.meta
-    status = "PASS" if (drc_passed and not netlist_errors) else "FAIL"
+    status = "PASS" if (drc_passed and not netlist_errors and not run_errors) else "FAIL"
 
     lines: list[str] = []
     lines.append(f"# 验收报告｜{plan.spec.title}")
@@ -111,11 +115,13 @@ def write_acceptance_report(
     lines.append("")
     lines.append("## 3. 检查结果")
     lines.append("")
-    lines.append(f"- 原理图 DRC：{'PASS' if drc_passed else 'FAIL'}")
+    drc_status = '未取得回读' if drc_passed is None else ('PASS' if drc_passed else 'FAIL')
+    lines.append(f"- 原理图 DRC：{drc_status}")
     if drc_violations:
         for item in drc_violations:
             lines.append(f"  - {item}")
-    lines.append(f"- 网表比对：{'PASS' if not netlist_errors else 'FAIL'}")
+    netlist_status = ('FAIL' if netlist_errors else 'PASS') if netlist_checked else '未执行'
+    lines.append(f"- 网表比对：{netlist_status}")
     if netlist_errors:
         for item in netlist_errors:
             lines.append(f"  - {item}")

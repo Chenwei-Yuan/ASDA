@@ -1,6 +1,5 @@
 # 器件库映射：角色 -> 立创编号 / 型号 / 引脚
-# 说明：立创编号用于 lib_Device.searchByProperties({ supplierId }) 精确检索。
-# 若主料号搜不到，generator 会尝试 alternate_lcsc，再尝试 mpn 模糊搜索。
+# EDA 检索结果必须同时匹配立创编号、制造商料号和 EDA 封装名称。
 
 version: 1
 
@@ -9,11 +8,9 @@ parts:
     display: CD4051B 8 通道模拟多路复用器
     lcsc: C21379
     mpn: CD4051BM96
-    value: CD4051BM/TR
-    footprint: SOIC-16
+    value: CD4051BM96
+    footprint: SOIC-16_L9.9-W3.9-P1.27-LS6.0-BL
     manufacturer: TI
-    alternate_lcsc: C507163
-    alternate_mpn: CD4051BM/TR
     pin_count: 16
     # 依据 TI CD4051B 数据手册（SOIC-16）：
     # 1=CH4, 2=CH6, 3=COM, 4=CH7, 5=CH5, 6=INH, 7=VEE, 8=VSS,
@@ -59,19 +56,16 @@ parts:
     lcsc: C492407
     mpn: PZ254V-11-08P
     value: 1x8P 2.54mm
-    footprint: HDR-1X8-2.54
+    footprint: HDR-TH_8P-P2.54-V-M
     manufacturer: XFCN
     pin_count: 8
 
   header_1x15:
-    display: 1×15 2.54mm 排针
-    lcsc: C53200703
-    mpn: XY-PZ254V-11-15P
-    value: 1x15P 2.54mm
-    footprint: HDR-1X15-2.54
-    manufacturer: XYECONN
-    alternate_lcsc: C41375938
-    alternate_mpn: HC-PZ254-11.5L-1x15PZ
+    display: 1×15 2.54mm 直插排母（Nano 插座）
+    lcsc: C2932676
+    mpn: KH-2.54FH-1X15P-H8.5
+    value: 1x15P Socket 2.54mm
+    footprint: HDR-TH_15P-P2.54-V-F
     pin_count: 15
 
   res_10k:
@@ -79,15 +73,17 @@ parts:
     lcsc: C25804
     mpn: 0603WAF1002T5E
     value: 10kΩ
+    library_value: 10kΩ
     footprint: R0603
     manufacturer: UNI-ROYAL
     pin_count: 2
 
   cap_100n:
     display: 100nF 0603 电容
-    lcsc: C14663
-    mpn: CC0603KRX7R9BB104
+    lcsc: C30926
+    mpn: 0603B104K500NT
     value: 100nF
+    library_value: 100nF
     footprint: C0603
-    manufacturer: YAGEO
+    manufacturer: FH
     pin_count: 2

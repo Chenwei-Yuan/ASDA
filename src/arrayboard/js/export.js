@@ -1,59 +1,33 @@
-// 导出网表、BOM、原理图 PNG，并再次确认 DRC。
-// 入参：__CLI__.args = { plan, projectDir }
-const a = __CLI__.args;
-const plan = a.plan;
-const dir = String(a.projectDir).replace(/\\/g, '/').replace(/\/?$/, '/');
-const out = { artifacts: [] };
+const { projectId, pageId } = request;
+const consistent = await eda.sch_Document.waitForAllDocsConsistent({ timeoutMs: 30000 });
+if (!consistent?.ok) throw new Error("canvas barrier: " + JSON.stringify(consistent));
+if (!await eda.sch_Document.save()) throw new Error("save failed");
+const persisted = await eda.sch_SourceDocument.waitForPersistReady({
+    projectId, docIds: [pageId], timeoutMs: 60000,
+});
+if (!persisted?.ok) throw new Error("persist barrier: " + JSON.stringify(persisted));
 
-function sleep(ms) {
-	return new Promise((r) => setTimeout(r, ms));
+const result = { consistent, persisted, errors: [] };
+for (const [key, read] of [
+    ["netlist", () => eda.sch_Netlist.getNetlist("Protel2")],
+    ["drc", () => eda.sch_Drc.check(true, false, true)],
+    ["bom", async () => (await eda.sch_ManufactureData.getBomFile("BOM", "csv"))?.text()],
+    ["png", async () => {
+        const file = await eda.sch_ManufactureData.getPngFile("schematic", { width: 2300 });
+        if (!file?.size) return undefined;
+        return await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onerror = reject;
+            reader.onload = () => resolve(String(reader.result).split(",")[1]);
+            reader.readAsDataURL(file);
+        });
+    }],
+]) {
+    try {
+        result[key] = await read();
+        if (result[key] == null) result.errors.push(key + ": editor returned no data");
+    } catch (error) {
+        result.errors.push(key + ": " + String(error));
+    }
 }
-
-await eda.sch_Document.save();
-await sleep(6000);
-
-// 网表
-const netlistFile = await eda.sch_ManufactureData.getNetlistFile(
-	plan.spec.name + '_NET',
-	'Protel2'
-);
-if (netlistFile) {
-	const text = await netlistFile.text();
-	await eda.sys_FileSystem.saveFileToFileSystem(
-		dir + 'netlist.net',
-		new Blob([text], { type: 'text/plain' }),
-		undefined,
-		true
-	);
-	out.netlist = text;
-	out.artifacts.push('netlist.net');
-}
-
-// BOM
-const bomFile = await eda.sch_ManufactureData.getBomFile('BOM', 'csv');
-if (bomFile) {
-	const text = await bomFile.text();
-	await eda.sys_FileSystem.saveFileToFileSystem(
-		dir + 'eda_BOM.csv',
-		new Blob([text], { type: 'text/csv' }),
-		undefined,
-		true
-	);
-	out.bom = text;
-	out.artifacts.push('eda_BOM.csv');
-}
-
-// 原理图截图
-const png = await eda.sch_ManufactureData.getPngFile('schematic', { width: 1600 });
-if (png) {
-	await eda.sys_FileSystem.saveFileToFileSystem(
-		dir + 'schematic.png',
-		png,
-		undefined,
-		true
-	);
-	out.artifacts.push('schematic.png');
-}
-
-out.drcPassed = await eda.sch_Drc.check(true, false, false);
-return out;
+return result;

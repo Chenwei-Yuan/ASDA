@@ -24,11 +24,8 @@ class Component:
     mpn: str
     value: str
     footprint: str
-    x: int
-    y: int
-    rotation: int = 0
-    alternate_lcsc: str | None = None
-    alternate_mpn: str | None = None
+    pin_count: int
+    library_value: str | None = None
 
 
 @dataclass
@@ -120,206 +117,108 @@ def build_plan(spec: DesignSpec, config_dir: str | Path | None = None) -> Design
     nets: dict[str, list[tuple[str, str]]] = OrderedDict()
     pinmap: list[dict[str, Any]] = []
 
-    def add_connection(ref: str, pin: str, net: str) -> None:
-        pin = str(pin)
-        kind = _net_kind(net)
-        item = Connection(ref=ref, pin=pin, net=net, kind=kind)
-        # 同一 (ref,pin,net) 只保留一条
-        for existing in connections:
-            if existing.ref == ref and existing.pin == pin and existing.net == net:
-                return
-        connections.append(item)
-        nets.setdefault(net, []).append((ref, pin))
-
-    def add_component(
-        ref: str,
-        role: str,
-        part_key: str,
-        x: int,
-        y: int,
-        rotation: int = 0,
-    ) -> Component:
-        p = lib.part(part_key)
-        comp = Component(
-            ref=ref,
-            role=role,
-            part=part_key,
-            lcsc=p["lcsc"],
-            mpn=p["mpn"],
-            value=p["value"],
-            footprint=p.get("footprint", ""),
-            x=x,
-            y=y,
-            rotation=rotation,
-            alternate_lcsc=p.get("alternate_lcsc"),
-            alternate_mpn=p.get("alternate_mpn"),
-        )
-        components.append(comp)
-        return comp
-
-    # ---------- 1. 阵列连接器 ----------
-    connector_refs: list[str] = []
-    for i in range(spec.connector_count):
-        ref = f"J{i + 1}"
-        connector_refs.append(ref)
-        add_component(ref, "array_connector", "header_1x8", 140, 700 - i * 130)
-
-    # ---------- 2. 扫描 mux ----------
-    row_mux_refs: list[str] = []
-    col_mux_refs: list[str] = []
-    for i in range(spec.row_muxes):
-        ref = f"U{i + 1}"
-        row_mux_refs.append(ref)
-        add_component(
-            ref,
-            "row_mux",
-            "cd4051",
-            420 + (i % 2) * 230,
-            680 - (i // 2) * 170,
-        )
-    for i in range(spec.col_muxes):
-        ref = f"U{spec.row_muxes + i + 1}"
-        col_mux_refs.append(ref)
-        add_component(
-            ref,
-            "col_mux",
-            "cd4051",
-            420 + (i % 2) * 230,
-            680 - (i // 2) * 170,
-        )
-
-    # ---------- 3. mux 电源、地址、使能 ----------
-    for axis, refs in (("ROW", row_mux_refs), ("COL", col_mux_refs)):
-        for idx, ref in enumerate(refs):
-            add_connection(ref, mux_part["vdd_pin"], "+5V")
-            add_connection(ref, mux_part["vss_pin"], "GND")
-            add_connection(ref, mux_part["vee_pin"], "GND")
-            # COM：行侧接 ADC 读，列侧接 +5V 激励
-            add_connection(
-                ref, mux_part["com_pin"], "ADC" if axis == "ROW" else "+5V"
-            )
-            # 地址
-            for bit in ("A", "B", "C"):
-                add_connection(ref, mux_part["addr_pins"][bit], f"{axis[0]}A_{bit}")
-            # 使能：第一颗常开，第二颗由 MCU 控制
-            if idx == 0:
-                add_connection(ref, mux_part["inh_pin"], "GND")
-            else:
-                add_connection(ref, mux_part["inh_pin"], f"{axis}_EN{idx}")
-
-    # ---------- 4. 阵列电极与 mux 通道 ----------
-    for r in range(spec.rows):
-        mux_idx = r // 8
-        channel = r % 8
-        ref = row_mux_refs[mux_idx]
-        pin = str(mux_part["channel_pins"][channel])
-        net = f"ROW_{r}"
-        add_connection(ref, pin, net)
-        conn = connector_refs[r // 8]
-        add_connection(conn, str(1 + r % 8), net)
-        code = _channel_code(channel)
-        pinmap.append(
-            {
-                "axis": "ROW",
-                "index": r,
-                "net": net,
-                "mux": ref,
-                "channel": channel,
-                "mux_pin": pin,
-                "connector": conn,
-                "connector_pin": str(1 + r % 8),
-                "addr_a": code["A"],
-                "addr_b": code["B"],
-                "addr_c": code["C"],
-                "enable_net": "" if mux_idx == 0 else f"ROW_EN{mux_idx}",
-                "host_addr": "D2/D3/D4",
-                "host_enable": "" if mux_idx == 0 else "D8",
-            }
-        )
-
-    for c in range(spec.cols):
-        mux_idx = c // 8
-        channel = c % 8
-        ref = col_mux_refs[mux_idx]
-        pin = str(mux_part["channel_pins"][channel])
-        net = f"COL_{c}"
-        add_connection(ref, pin, net)
-        line_index = spec.rows + c
-        conn = connector_refs[line_index // 8]
-        add_connection(conn, str(1 + line_index % 8), net)
-        code = _channel_code(channel)
-        pinmap.append(
-            {
-                "axis": "COL",
-                "index": c,
-                "net": net,
-                "mux": ref,
-                "channel": channel,
-                "mux_pin": pin,
-                "connector": conn,
-                "connector_pin": str(1 + line_index % 8),
-                "addr_a": code["A"],
-                "addr_b": code["B"],
-                "addr_c": code["C"],
-                "enable_net": "" if mux_idx == 0 else f"COL_EN{mux_idx}",
-                "host_addr": "D5/D6/D7",
-                "host_enable": "" if mux_idx == 0 else "D9",
-            }
-        )
-
-    # ---------- 5. 去耦电容 ----------
-    for i, ref_mux in enumerate(row_mux_refs + col_mux_refs):
-        ref = f"C{i + 1}"
-        add_component(ref, "decoupling", "cap_100n", 560 + i * 90, 220)
-        add_connection(ref, "1", "+5V")
-        add_connection(ref, "2", "GND")
-
-    # ---------- 6. ADC 下拉 ----------
-    add_component("R1", "pulldown", "res_10k", 420, 220)
-    add_connection("R1", "1", "ADC")
-    add_connection("R1", "2", "GND")
-
-    # ---------- 7. 宿主排针 ----------
+    pin_nets: dict[tuple[str, str], str] = {}
     host_pin_lookup: dict[str, list[tuple[str, str]]] = {}
     for header_ref, header in host["headers"].items():
-        add_component(
-            header_ref,
-            "host_header",
-            header["part"],
-            950,
-            620 if header_ref == "JH1" else 380,
-        )
         for pin, signal in header["pins"].items():
             host_pin_lookup.setdefault(signal, []).append((header_ref, str(pin)))
 
-    # 电源与 ADC
-    for signal, net in (
-        ("5V", "+5V"),
-        ("GND", "GND"),
-        (spec.host.adc_pin, "ADC"),
-    ):
-        for ref, pin in host_pin_lookup.get(signal, []):
+    def add_connection(ref: str, pin: str, net: str) -> None:
+        key = (ref, str(pin))
+        previous = pin_nets.get(key)
+        if previous is not None:
+            if previous != net:
+                raise SpecError(f"{ref}-{pin} 同时分配给 {previous} 和 {net}")
+            return
+        pin_nets[key] = net
+        connections.append(Connection(ref, key[1], net, _net_kind(net)))
+        nets.setdefault(net, []).append(key)
+
+    def add_component(ref: str, role: str, part_key: str) -> None:
+        p = lib.part(part_key)
+        components.append(Component(
+            ref, role, part_key, p["lcsc"], p["mpn"], p["value"],
+            p["footprint"], p["pin_count"], p.get("library_value"),
+        ))
+
+    def connect_host(signal: str, net: str) -> None:
+        pins = host_pin_lookup.get(signal)
+        if not pins:
+            raise SpecError(f"宿主配置中找不到 {signal}")
+        for ref, pin in pins:
             add_connection(ref, pin, net)
 
-    # 数字控制
-    digital_map: list[tuple[str, str]] = [
-        ("D2", "RA_A"),
-        ("D3", "RA_B"),
-        ("D4", "RA_C"),
-        ("D5", "CA_A"),
-        ("D6", "CA_B"),
-        ("D7", "CA_C"),
-        ("D8", "ROW_EN1"),
-        ("D9", "COL_EN1"),
-    ]
-    for signal, net in digital_map:
-        # 单组 mux 时不需要对应的组使能
-        if net == "ROW_EN1" and spec.row_muxes <= 1:
-            continue
-        if net == "COL_EN1" and spec.col_muxes <= 1:
-            continue
-        for ref, pin in host_pin_lookup.get(signal, []):
-            add_connection(ref, pin, net)
+    connector_refs = [f"J{i + 1}" for i in range(spec.connector_count)]
+    for ref in connector_refs:
+        add_component(ref, "array_connector", "header_1x8")
+
+    for header_ref, header in host["headers"].items():
+        add_component(header_ref, "host_header", header["part"])
+    connect_host("5V", "+5V")
+    connect_host("GND", "GND")
+    connect_host(spec.host.adc_pin, "ADC")
+
+    add_component("R1", "pulldown", "res_10k")
+    add_connection("R1", "1", "ADC")
+    add_connection("R1", "2", "GND")
+
+    mux_index = 0
+    pullup_index = 1
+    for axis, count, banks, offset in (
+        ("ROW", spec.rows, spec.row_muxes, 0),
+        ("COL", spec.cols, spec.col_muxes, spec.rows),
+    ):
+        control = host["scan"][axis]
+        for bit, signal in zip("ABC", control["address"], strict=True):
+            connect_host(signal, f"{axis[0]}A_{bit}")
+
+        for bank in range(banks):
+            mux_index += 1
+            ref = f"U{mux_index}"
+            add_component(ref, f"{axis.lower()}_mux", "cd4051")
+            for key, net in (
+                ("vdd_pin", "+5V"), ("vss_pin", "GND"), ("vee_pin", "GND"),
+                ("com_pin", "ADC" if axis == "ROW" else "+5V"),
+            ):
+                add_connection(ref, mux_part[key], net)
+            for bit in "ABC":
+                add_connection(ref, mux_part["addr_pins"][bit], f"{axis[0]}A_{bit}")
+
+            enable_net, host_enable = "", ""
+            if banks > 1:
+                enable_net = f"{axis}_EN{bank}"
+                host_enable = control["inhibit"][bank]
+                connect_host(host_enable, enable_net)
+                pullup_index += 1
+                pullup = f"R{pullup_index}"
+                add_component(pullup, "inhibit_pullup", "res_10k")
+                add_connection(pullup, "1", "+5V")
+                add_connection(pullup, "2", enable_net)
+            add_connection(ref, mux_part["inh_pin"], enable_net or "GND")
+
+            capacitor = f"C{mux_index}"
+            add_component(capacitor, "decoupling", "cap_100n")
+            add_connection(capacitor, "1", "+5V")
+            add_connection(capacitor, "2", "GND")
+
+            for electrode in range(8 * bank, min(count, 8 * (bank + 1))):
+                channel = electrode % 8
+                pin = str(mux_part["channel_pins"][channel])
+                connector_index, connector_pin = divmod(offset + electrode, 8)
+                connector_ref = connector_refs[connector_index]
+                connector_pin = str(connector_pin + 1)
+                net = f"{axis}_{electrode}"
+                add_connection(ref, pin, net)
+                add_connection(connector_ref, connector_pin, net)
+                code = _channel_code(channel)
+                pinmap.append({
+                    "axis": axis, "index": electrode, "net": net, "mux": ref,
+                    "channel": channel, "mux_pin": pin, "connector": connector_ref,
+                    "connector_pin": connector_pin, "addr_a": code["A"],
+                    "addr_b": code["B"], "addr_c": code["C"],
+                    "enable_net": enable_net, "host_addr": "/".join(control["address"]),
+                    "host_enable": host_enable, "selected_inh": 0, "deselected_inh": 1 if enable_net else "",
+                })
 
     # ---------- 8. BOM ----------
     bom_groups: dict[str, dict[str, Any]] = OrderedDict()
@@ -340,17 +239,9 @@ def build_plan(spec: DesignSpec, config_dir: str | Path | None = None) -> Design
 
     # ---------- 9. 宿主引脚表 ----------
     host_pins: list[dict[str, Any]] = []
-    used = {(c.ref, c.pin) for c in connections}
     for header_ref, header in host["headers"].items():
         for pin, signal in header["pins"].items():
-            if (header_ref, str(pin)) in used:
-                net = next(
-                    c.net
-                    for c in connections
-                    if c.ref == header_ref and c.pin == str(pin)
-                )
-            else:
-                net = ""
+            net = pin_nets.get((header_ref, str(pin)), "")
             host_pins.append(
                 {
                     "header": header_ref,

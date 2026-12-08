@@ -5,14 +5,15 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from time import perf_counter
 from pathlib import Path
 
 from .agent import spec_from_text
 from .backend import RunResult
-from .lceda import LcedaBackend
+from .lceda import LcedaBackend, new_run_dir, retain_input, write_json
 from .mock import MockBackend
 from .netlist import verify_netlist
-from .planner import build_plan
+from .planner import DesignPlan, build_plan
 from .spec import SpecError, load_spec
 
 
@@ -20,10 +21,10 @@ def _add_spec_arg(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("spec", help="YAML 规格文件路径")
 
 
-def _backend(args) -> object:
+def _backend(args):
     if args.backend == "mock":
         return MockBackend(root=args.out)
-    return LcedaBackend(cli=args.cli, headless=args.headless, with_pcb=args.pcb)
+    return LcedaBackend(cli=args.cli, root=args.out, headless=args.headless, with_pcb=args.pcb)
 
 
 def _print_result(result: RunResult) -> None:
@@ -82,9 +83,24 @@ def cmd_plan(args) -> int:
     return 0
 
 
+def _plan_for_run(args, path: str | Path) -> DesignPlan:
+    start = perf_counter()
+    try:
+        return build_plan(load_spec(path), config_dir=args.config)
+    except SpecError as exc:
+        if args.backend == "lceda":
+            directory = new_run_dir(getattr(args, "project_dir", None) or args.out, "invalid-spec")
+            retain_input(path, directory)
+            write_json(directory / "execution.json", {
+                "ok": False, "stage": "spec", "input": str(path), "error": str(exc),
+                "duration_s": round(perf_counter() - start, 3),
+            })
+            print(f"失败证据：{directory}", file=sys.stderr)
+        raise
+
+
 def cmd_run(args) -> int:
-    spec = load_spec(args.spec)
-    plan = build_plan(spec, config_dir=args.config)
+    plan = _plan_for_run(args, args.spec)
     backend = _backend(args)
     result = backend.run(plan, Path(args.project_dir) if args.project_dir else None)
     _print_result(result)
@@ -100,8 +116,12 @@ def cmd_run_all(args) -> int:
     failures = 0
     for path in files:
         print(f"\n=== {path.name} ===")
-        spec = load_spec(path)
-        plan = build_plan(spec, config_dir=args.config)
+        try:
+            plan = _plan_for_run(args, path)
+        except SpecError as exc:
+            print(f"规格错误：{exc}", file=sys.stderr)
+            failures += 1
+            continue
         backend = _backend(args)
         result = backend.run(plan, None)
         print(result.summary())
@@ -158,11 +178,11 @@ def build_parser() -> argparse.ArgumentParser:
     _add_spec_arg(p)
     p.add_argument("--backend", choices=["mock", "lceda"], default="mock")
     p.add_argument("--config", default=None)
-    p.add_argument("--out", default=None, help="mock 输出根目录")
-    p.add_argument("--project-dir", default=None, help="mock 指定工程目录")
+    p.add_argument("--out", default=None, help="案例输出根目录")
+    p.add_argument("--project-dir", default=None, help="指定输出目录（真实模式从此目录下创建独立案例）")
     p.add_argument("--cli", default=None)
     p.add_argument("--headless", action="store_true")
-    p.add_argument("--pcb", action="store_true", help="lceda 后端额外跑 PCB 阶段")
+    p.add_argument("--pcb", action="store_true", help=argparse.SUPPRESS)
     p.set_defaults(func=cmd_run)
 
     p = sub.add_parser("run-all", help="跑 specs 目录下全部案例")
@@ -172,7 +192,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", default=None)
     p.add_argument("--cli", default=None)
     p.add_argument("--headless", action="store_true")
-    p.add_argument("--pcb", action="store_true")
+    p.add_argument("--pcb", action="store_true", help=argparse.SUPPRESS)
     p.set_defaults(func=cmd_run_all)
 
     p = sub.add_parser("parse", help="自然语言 -> YAML 规格")

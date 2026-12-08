@@ -59,12 +59,15 @@ def finalize_run(
     drc_violations: list[str] | None = None,
     log: list[dict] | None = None,
     notes: list[str] | None = None,
+    run_errors: list[str] | None = None,
+    artifacts: dict[str, str] | None = None,
+    netlist_errors: list[str] | None = None,
 ) -> RunResult:
     """写出统一产物、比对网表、生成验收报告。"""
     project_dir = Path(project_dir)
     project_dir.mkdir(parents=True, exist_ok=True)
 
-    artifacts: dict[str, str] = {}
+    artifacts = dict(artifacts or {})
     bom_path = write_bom_csv(plan, project_dir / "BOM.csv")
     pinmap_path = write_pinmap_csv(plan, project_dir / "pinmap.csv")
     host_path = write_host_pinmap_csv(plan, project_dir / "host_pins.csv")
@@ -72,8 +75,9 @@ def finalize_run(
     artifacts["pinmap"] = str(pinmap_path)
     artifacts["host_pins"] = str(host_path)
 
-    netlist_errors = verify_netlist(plan, netlist_text)
-    if netlist_text:
+    if netlist_errors is None:
+        netlist_errors = verify_netlist(plan, netlist_text)
+    if netlist_text and 'netlist' not in artifacts:
         netlist_path = project_dir / "netlist.net"
         netlist_path.write_text(netlist_text, encoding="utf-8")
         artifacts["netlist"] = str(netlist_path)
@@ -87,10 +91,12 @@ def finalize_run(
         netlist_errors=netlist_errors,
         artifacts=artifacts,
         notes=notes,
+        run_errors=run_errors,
+        netlist_checked=bool(netlist_text),
     )
     artifacts["report"] = str(report_path)
 
-    ok = bool(drc_passed) and not netlist_errors
+    ok = bool(drc_passed) and not netlist_errors and not run_errors
     return RunResult(
         ok=ok,
         backend=backend,
@@ -101,6 +107,6 @@ def finalize_run(
         netlist_errors=netlist_errors,
         netlist_text=netlist_text,
         log=log or [],
-        errors=[] if ok else ["DRC 或网表比对未通过"],
+        errors=run_errors or ([] if ok else ["DRC 或网表比对未通过"]),
         notes=notes or [],
     )

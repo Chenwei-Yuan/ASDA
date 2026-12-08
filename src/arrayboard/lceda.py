@@ -1,20 +1,26 @@
-"""嘉立创EDA专业版 CLI 后端。
-
-依赖：安装嘉立创EDA专业版 V4.1.60+，启动客户端，并确保 `lceda-pro` 在 PATH。
-所有调用都通过 `lceda-pro invoke --ext-uuid eda` 执行 JS。
-"""
+"""Schematic generation through the desktop JLCEDA Pro CLI."""
 
 from __future__ import annotations
 
+import base64
+import binascii
+import csv
 import json
 import os
+import re
 import shutil
 import subprocess
+import sys
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import perf_counter
 from typing import Any
+from uuid import uuid4
 
 from .backend import RunResult, finalize_run
+from .netlist import parse_protel2, parse_protel2_parts, render_protel2, verify_netlist
 from .planner import DesignPlan
 
 
@@ -22,284 +28,385 @@ class LcedaError(RuntimeError):
     pass
 
 
-COMMON_PATHS = [
-    r"C:\Program Files\lceda-pro\lceda-pro.exe",
-    r"C:\Program Files\EasyEDA-Pro\easyeda-pro.exe",
-    r"C:\Program Files (x86)\lceda-pro\lceda-pro.exe",
-]
+DRC_EXPLANATIONS = {
+    "ATTRMATCHCODE": "EDA 检出器件属性与供应商编号的标准化匹配差异。库和网表物料字段另行核对，原始警告保留。",
+}
+FORMAT_EXPLANATIONS = {
+    "COMPANION_MISSING": "检查器提示缺少配套记录。当前客户端的图页和默认模板文档未写入 CANVAS 时，编辑器使用默认画布。",
+    "REF_UNVERIFIABLE": "当前文件的记录流不含引用目标，检查器无法跨文件核对。工程清单另行核对生成页归属。",
+}
+
+
+def write_json(path: Path, value: Any) -> Path:
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def new_run_dir(root: str | Path | None, name: str) -> Path:
+    prefix = datetime.now().strftime("%Y%m%d-%H%M%S")
+    path = (Path(root) if root else Path("build/lceda")) / f"{name}-{prefix}-{uuid4().hex[:8]}"
+    path = path.resolve()
+    path.mkdir(parents=True, exist_ok=False)
+    return path
+
+
+def retain_input(spec_path: str | Path, directory: Path) -> None:
+    if Path(spec_path).is_file():
+        shutil.copyfile(spec_path, directory / "input.yaml")
 
 
 class LcedaBackend:
     name = "lceda"
+    js_dir = Path(__file__).resolve().parent / "js"
 
     def __init__(
-        self,
-        cli: str | None = None,
-        *,
-        headless: bool = False,
-        keep_session: bool = False,
-        with_pcb: bool = False,
+        self, cli: str | None = None, *, root: str | Path | None = None,
+        headless: bool = False, keep_session: bool = False, with_pcb: bool = False,
     ):
-        self.cli = cli or os.environ.get("LCEDA_CLI") or self._find_cli()
+        self.cli = cli or os.getenv("LCEDA_CLI") or self._find_cli()
+        self.root = root
         self.headless = headless
         self.keep_session = keep_session
         self.with_pcb = with_pcb
-        self.js_dir = Path(__file__).resolve().parent / "js"
-
-    # ---------- 基础调用 ----------
 
     @staticmethod
     def _find_cli() -> str | None:
         for name in ("lceda-pro", "easyeda-pro"):
-            found = shutil.which(name)
-            if found:
+            if found := shutil.which(name):
                 return found
-        for path in COMMON_PATHS:
-            if Path(path).exists():
-                return path
+        for root in (os.getenv("ProgramFiles"), os.getenv("ProgramFiles(x86)")):
+            if root:
+                for folder, executable in (("lceda-pro", "lceda-pro.exe"), ("EasyEDA-Pro", "easyeda-pro.exe")):
+                    path = Path(root, folder, executable)
+                    if path.is_file():
+                        return str(path)
         return None
 
-    def _require_cli(self) -> str:
-        if not self.cli:
-            raise LcedaError(
-                "找不到 lceda-pro。请安装嘉立创EDA专业版 V4.1.60+，"
-                "或设置环境变量 LCEDA_CLI 指向可执行文件。"
-            )
-        return self.cli
+    def _transport(self, args: list[str], timeout: int) -> tuple[int, str, str]:
+        if os.getenv("ARRAYBOARD_LCEDA_STDIO") == "1":
+            print("\nARRAYBOARD_LCEDA " + json.dumps({"cli": self.cli, "args": args}), flush=True)
+            line = sys.stdin.readline()
+            if not line:
+                raise LcedaError("PowerShell CLI relay closed without a response")
+            response = json.loads(line)
+            return response["returncode"], response["stdout"].strip(), response["stderr"].strip()
 
-    def _exec(self, args: list[str], timeout_s: int = 120) -> dict:
-        cli = self._require_cli()
+        # EDA writes large results to stdout. Disk handles bound the wait on
+        # Windows even if a descendant keeps the inherited handles open.
+        with TemporaryDirectory(prefix="arrayboard-cli-") as temp:
+            out, err = Path(temp, "stdout"), Path(temp, "stderr")
+            with out.open("wb") as stdout, err.open("wb") as stderr:
+                proc = subprocess.run([self.cli, *args], stdin=subprocess.DEVNULL,
+                                      stdout=stdout, stderr=stderr, timeout=timeout, check=False)
+            return (proc.returncode, out.read_bytes().decode("utf-8-sig").strip(),
+                    err.read_bytes().decode("utf-8-sig", errors="backslashreplace").strip())
+
+    def _exec(
+        self, args: list[str], log: list[dict], step: str, *, timeout: int = 60,
+        externalized: dict[str, str] | None = None,
+    ) -> dict:
+        start = perf_counter()
+        entry = {"step": step, "command": [self.cli, *args]}
+        log.append(entry)
         try:
-            proc = subprocess.run(
-                [cli, *args],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout_s,
-                check=False,
-            )
+            if not self.cli:
+                raise LcedaError("找不到 EDA CLI，请设置 LCEDA_CLI 或使用 --cli。")
+            returncode, stdout, stderr = self._transport(args, timeout)
+            entry.update(exit_code=returncode, stderr=stderr)
+            try:
+                payload = json.loads(stdout)
+            except json.JSONDecodeError as exc:
+                entry["stdout"] = stdout
+                raise LcedaError(f"{step} 的 CLI 返回不是 JSON（exit={returncode}）：{stderr[:300]}") from exc
+            if not isinstance(payload, dict) or not isinstance(payload.get("ok"), bool):
+                entry["response"] = payload
+                raise LcedaError(f"{step} 的 CLI 返回缺少状态")
+            entry["response"] = payload
+            value = payload.get("value")
+            if externalized and isinstance(value, dict):
+                entry["response"] = {
+                    **payload,
+                    "value": {key: {"artifact": externalized[key]} if key in externalized and item else item
+                              for key, item in value.items()},
+                }
+            if returncode or not payload["ok"]:
+                error = payload.get("error") or {}
+                raise LcedaError(f"{step} 失败（exit={returncode}）：{error.get('code', '')} {error.get('message') or stderr}")
+            if not isinstance(value, dict):
+                raise LcedaError(f"{step} 的 CLI 返回缺少结果对象")
+            return value
         except subprocess.TimeoutExpired as exc:
-            raise LcedaError(f"命令超时（{timeout_s}s）：{cli} {' '.join(args[:3])}") from exc
-        stdout = (proc.stdout or "").strip()
-        stderr = (proc.stderr or "").strip()
-        if not stdout:
-            raise LcedaError(
-                f"命令没有返回 JSON（exit={proc.returncode}）：{stderr[:500]}"
-            )
-        try:
-            payload = json.loads(stdout)
-        except json.JSONDecodeError:
-            start = stdout.find("{")
-            end = stdout.rfind("}")
-            if start < 0 or end <= start:
-                raise LcedaError(f"无法解析 CLI 输出：{stdout[:500]}")
-            payload = json.loads(stdout[start : end + 1])
-        if not payload.get("ok"):
-            error = payload.get("error") or {}
-            raise LcedaError(
-                f"CLI 调用失败：{error.get('code')} {error.get('message')}"
-            )
-        return payload
+            entry["stdout"] = (exc.stdout or b"").decode("utf-8-sig", errors="backslashreplace")
+            entry["stderr"] = (exc.stderr or b"").decode("utf-8-sig", errors="backslashreplace")
+            error = LcedaError(f"{step} 超过 {timeout} 秒")
+            entry["error"] = str(error)
+            raise error from exc
+        except (OSError, UnicodeError, LcedaError) as exc:
+            entry["error"] = str(exc)
+            raise LcedaError(str(exc)) from exc
+        finally:
+            entry["duration_s"] = round(perf_counter() - start, 3)
 
-    def doctor(self) -> dict:
-        if not self.cli:
-            return {
-                "ok": False,
-                "backend": self.name,
-                "error": "未找到 lceda-pro",
-                "cli": None,
-            }
+    def doctor(self, log: list[dict] | None = None) -> dict:
+        if log is None:
+            log = []
+        result = {"ok": False, "backend": self.name, "cli": self.cli, "connected": False}
         try:
-            payload = self._exec(["doctor"], timeout_s=60)
+            value = self._exec(["doctor"], log, "doctor")
+            result.update(value)
+            version = re.match(r"^(\d+)\.(\d+)\.(\d+)", str(value.get("bridgeVersion")))
+            compatible = bool(version and tuple(map(int, version.groups())) >= (4, 1, 126))
+            result["ok"] = value.get("connected") is True and value.get("versionMatch") is True and compatible
+            if not result["ok"]:
+                result["error"] = "需要已连接且版本匹配的嘉立创EDA专业版 4.1.126 或更新版。"
+            result.update(self._exec(["mode", "query"], log, "mode"))
         except LcedaError as exc:
-            return {"ok": False, "backend": self.name, "error": str(exc), "cli": self.cli}
-        value = payload.get("value") or {}
-        return {
-            "ok": True,
-            "backend": self.name,
-            "cli": self.cli,
-            "connected": bool(value.get("connected")),
-            "endpoint": value.get("endpoint"),
-            "bridgeVersion": value.get("bridgeVersion"),
-            "versionMatch": value.get("versionMatch"),
-        }
-
-    def _open_session(self) -> str:
-        args = ["open"]
-        if self.headless:
-            args += ["--headless", "true"]
-        payload = self._exec(args, timeout_s=120)
-        value = payload.get("value") or {}
-        session = value.get("sessionId")
-        if not session:
-            raise LcedaError("open 没有返回 sessionId")
-        return str(session)
-
-    def _close_session(self, session: str) -> None:
-        if self.keep_session:
-            return
-        try:
-            self._exec(["session", "close", "--session", session, "--destroy"], timeout_s=60)
-        except LcedaError:
-            pass
+            result.update(ok=False, error=str(exc))
+        return result
 
     def _invoke(
-        self,
-        session: str,
-        js_file: str,
-        args: dict[str, Any],
-        *,
-        timeout_ms: int = 600000,
+        self, session: str, temp: Path, script: str, request: dict, log: list[dict],
+        *, timeout: int = 120, externalized: dict[str, str] | None = None,
     ) -> dict:
-        code = (self.js_dir / js_file).read_text(encoding="utf-8")
-        payload = self._exec(
-            [
-                "invoke",
-                "--session",
-                session,
-                "--ext-uuid",
-                "eda",
-                "--code",
-                code,
-                "--args",
-                json.dumps(args, ensure_ascii=False),
-                "--timeout",
-                str(timeout_ms),
-            ],
-            timeout_s=max(120, timeout_ms // 1000 + 60),
+        # Serialize the whole request into a UTF-8 file to avoid Windows quoting and length limits.
+        file = temp / f"{script}.js"
+        js = (self.js_dir / file.name).read_text(encoding="utf-8")
+        file.write_text("const request = " + json.dumps(request, ensure_ascii=True) + ";\n" + js, encoding="utf-8")
+        return self._exec(
+            ["invoke", "--session", session, "--code-file", str(file), "--timeout", str(timeout * 1000)],
+            log, script, timeout=timeout + 20, externalized=externalized,
         )
-        return payload.get("value") or {}
 
-    # ---------- 主流程 ----------
+    @staticmethod
+    def _verify_parts(plan: DesignPlan, netlist: str, bom: str) -> dict:
+        expected = {
+            comp.ref: (comp.lcsc, comp.mpn, comp.footprint) for comp in plan.components
+        }
+        fields = ("Supplier Part", "Manufacturer Part", "Footprint")
+        problems = []
 
-    def run(self, plan: DesignPlan, project_dir: Path | None = None) -> RunResult:
-        stamp = datetime.now().strftime("%m%d-%H%M%S")
-        friendly = f"{plan.spec.title}-{stamp}"
-        slug = f"{plan.spec.name}-{stamp.lower()}"
-        log: list[dict] = []
-        session: str | None = None
+        def compare(label: str, actual: dict) -> None:
+            for ref in sorted(expected.keys() | actual.keys()):
+                if expected.get(ref) != actual.get(ref):
+                    problems.append(f"{label} {ref}：预期 {expected.get(ref)}，回读 {actual.get(ref)}")
 
         try:
-            doctor = self.doctor()
-            if not doctor.get("ok") or not doctor.get("connected"):
-                raise LcedaError(
-                    "lceda-pro 未连接编辑器。请先手动启动嘉立创EDA专业版客户端，"
-                    "再运行 `lceda-pro doctor` 确认 connected=true。"
-                )
+            netlist_items = parse_protel2_parts(netlist)
+        except ValueError as exc:
+            problems.append(str(exc))
+        else:
+            compare("网表器件", {
+                ref: (props.get(fields[0]), props.get(fields[1]), props.get("FOOTPRINT"))
+                for ref, props in netlist_items.items()
+            })
 
-            session = self._open_session()
-            log.append({"step": "open", "ok": True, "session": session})
+        bom_items = {}
+        if bom.lstrip("\ufeff").strip():
+            bom_lines = bom.lstrip("\ufeff").strip().splitlines()
+            delimiter = "\t" if "\t" in bom_lines[0] else ","
+            for row in csv.DictReader(bom_lines, delimiter=delimiter):
+                refs = (row.get("Designator") or "").replace(" ", "").split(",")
+                if str(len(refs)) != row.get("Quantity") or not all(refs):
+                    problems.append(f"EDA BOM 数量或位号无效：{refs}")
+                for ref in refs:
+                    if ref in bom_items:
+                        problems.append(f"EDA BOM 重复位号 {ref}")
+                    bom_items[ref] = tuple(row.get(field) for field in fields)
+        compare("EDA BOM", bom_items)
+        return {"ok": not problems, "refs": len(bom_items), "errors": problems}
 
-            created = self._invoke(
-                session,
-                "create.js",
-                {"friendlyName": friendly, "slug": slug, "description": plan.spec.description},
-                timeout_ms=180000,
-            )
-            real_dir = Path(str(created.get("projectDir", "")))
-            if not real_dir.exists():
-                raise LcedaError(f"工程目录未创建：{real_dir}")
-            log.append({"step": "create", "ok": True, "projectDir": str(real_dir)})
+    def _format_checks(self, project: Path, name: str, target: dict, log: list[dict]) -> dict:
+        manifest = project / (name + ".eprj3")
+        if not manifest.is_file():
+            raise LcedaError("未找到已落盘的 EPRJ3 工程清单")
+        data = json.loads(manifest.read_text(encoding="utf-8-sig"))
+        profile = data["profile"]
+        page = profile["sheets"][target["pageId"]]
+        schematic = profile["schematics"][page["schematic_uuid"]]
+        if schematic["uuid"] != target["schematicId"]:
+            raise LcedaError("工程清单中的图页归属与 EDA 不一致")
+        page_path = project / "sch" / schematic["name"] / (page["title"] + ".esch2")
+        if not page_path.is_file():
+            raise LcedaError("未找到工程清单所指向的原理图源文件")
 
-            placed = self._invoke(
-                session,
-                "place.js",
-                {"plan": plan.to_dict(), "projectDir": str(real_dir).replace("\\", "/")},
-                timeout_ms=900000,
-            )
-            log.append(
-                {
-                    "step": "place",
-                    "ok": True,
-                    "placed": len(placed.get("placed", [])),
-                    "ports": placed.get("ports"),
-                    "drcPassed": placed.get("drcPassed"),
-                    "violations": placed.get("violations", []),
-                }
-            )
-
-            exported = self._invoke(
-                session,
-                "export.js",
-                {"plan": plan.to_dict(), "projectDir": str(real_dir).replace("\\", "/")},
-                timeout_ms=300000,
-            )
-            log.append({"step": "export", "ok": True, "artifacts": exported.get("artifacts", [])})
-
-            notes: list[str] = [
-                f"工程目录：{real_dir}",
-                "器件检索按立创编号优先，失败后回退 alternate_lcsc / mpn。",
-            ]
-
-            # PCB 为可选阶段：失败不影响原理图闭环，但会记录在备注里。
-            pcb_value: dict[str, Any] | None = None
-            if self.with_pcb:
-                try:
-                    pcb_value = self._invoke(
-                        session,
-                        "pcb.js",
-                        {"plan": plan.to_dict(), "projectDir": str(real_dir).replace("\\", "/")},
-                        timeout_ms=1800000,
-                    )
-                    log.append(
-                        {
-                            "step": "pcb",
-                            "ok": True,
-                            "layout": pcb_value.get("layout"),
-                            "route": pcb_value.get("route"),
-                            "drcPassed": pcb_value.get("drcPassed"),
-                        }
-                    )
-                    notes.append(f"PCB DRC：{pcb_value.get('drcPassed')}")
-                    if pcb_value.get("gerberError"):
-                        notes.append(f"Gerber 导出失败：{pcb_value['gerberError']}")
-                except LcedaError as exc:
-                    log.append({"step": "pcb", "ok": False, "error": str(exc)})
-                    notes.append(f"PCB 阶段失败（不影响原理图验收）：{exc}")
+        checks = {}
+        for path in sorted(project.rglob("*")):
+            if not path.is_file() or path.suffix not in {".esch2", ".epcb2", ".epan2"}:
+                continue
+            relative = path.relative_to(project).as_posix()
+            try:
+                value = self._exec(["format", "validate", "--file", str(path)], log, "format " + relative)
+            except LcedaError as exc:
+                value = (log[-1].get("response") or {}).get("value")
+                checks[relative] = {"ok": False, "error": str(exc), "details": value}
             else:
-                notes.append("本次未启用 PCB 阶段（加 --pcb 开启）。")
+                checks[relative] = value
+        generated_page = page_path.relative_to(project).as_posix()
+        return {
+            "ok": all(value.get("ok") is True and value.get("summary", {}).get("error") == 0
+                      for value in checks.values()),
+            "manifest": manifest.name, "generated_page": generated_page, "checks": checks,
+            "explanations": FORMAT_EXPLANATIONS,
+        }
 
-            netlist_text = ""
-            netlist_path = real_dir / "netlist.net"
-            if netlist_path.exists():
-                netlist_text = netlist_path.read_text(encoding="utf-8", errors="replace")
-            elif exported.get("netlist"):
-                netlist_text = str(exported["netlist"])
+    def run(self, plan: DesignPlan, project_dir: Path | None = None) -> RunResult:
+        start = perf_counter()
+        log: list[dict] = []
+        errors: list[str] = []
+        notes: list[str] = []
+        artifacts: dict[str, str] = {}
+        directory = new_run_dir(project_dir or self.root, plan.spec.name)
+        name = directory.name
+        expected = directory / "expected.net"
+        expected.write_text(render_protel2(plan), encoding="utf-8")
+        artifacts["expected_netlist"] = str(expected)
+        artifacts["plan"] = str(write_json(directory / "plan.json", plan.to_dict()))
+        netlist = ""
+        drc: list[dict] | None = None
+        format_report = {"ok": False, "status": "not_run"}
+        session = None
+        project = None
 
-            result = finalize_run(
-                plan,
-                real_dir,
-                backend=self.name,
-                netlist_text=netlist_text,
-                drc_passed=bool(placed.get("drcPassed")),
-                drc_violations=list(placed.get("violations") or []),
-                log=log,
-                notes=notes,
-            )
+        try:
+            if plan.spec.source_path:
+                retain_input(plan.spec.source_path, directory)
+                artifacts["input"] = str(directory / "input.yaml")
+            if self.with_pcb:
+                raise LcedaError("V0.1 只执行原理图生成，--pcb 留待后续版本。")
+            environment = self.doctor(log)
+            artifacts["environment"] = str(write_json(directory / "environment.json", environment))
+            if not environment["ok"]:
+                raise LcedaError(environment["error"])
+            if environment.get("mode") not in {"HALF_OFFLINE", "OFFLINE"}:
+                raise LcedaError("EPRJ3 本地工程需要 EDA 半离线或全离线模式。")
 
-            for name, rel in (
-                ("schematic_png", "schematic.png"),
-                ("eda_bom", "eda_BOM.csv"),
-            ):
-                path = real_dir / rel
-                if path.exists():
-                    result.artifacts[name] = str(path)
-            for gerber in real_dir.glob("*.zip"):
-                result.artifacts.setdefault("gerber", str(gerber))
-                break
+            args = ["open", "--headless", "true"] if self.headless else ["open"]
+            opened = self._exec(args, log, "open")
+            session = opened.get("sessionId")
+            if not session:
+                raise LcedaError("open 未返回会话 ID")
+            with TemporaryDirectory(prefix="arrayboard-eda-") as temp_dir:
+                temp = Path(temp_dir)
+                created = self._invoke(session, temp, "create", {
+                    "name": name, "description": plan.spec.title + "\n" + plan.spec.description,
+                }, log)
+                manifests = [Path(root) for root in created["projectDirs"] if (Path(root) / (name + ".eprj3")).is_file()]
+                if len(manifests) != 1:
+                    raise LcedaError("EDA 工程清单未找到或冲突：" + str(created["projectDirs"]))
+                project = manifests[0]
+                target = self._invoke(session, temp, "open", created, log)
 
-            return result
+                pins: dict[str, dict[str, str]] = {comp.ref: {} for comp in plan.components}
+                for conn in plan.connections:
+                    pins[conn.ref][conn.pin] = conn.net
+                placed = self._invoke(session, temp, "place", {
+                    "target": target,
+                    "components": plan.to_dict()["components"],
+                    "pinsByRef": pins,
+                }, log, timeout=300)
+                if placed.get("wireCount") != len(plan.connections):
+                    raise LcedaError("原理图导线数与规划连接数不一致")
 
-        except LcedaError as exc:
-            log.append({"step": "error", "ok": False, "error": str(exc)})
-            return RunResult(
-                ok=False,
-                backend=self.name,
-                project_dir=str(project_dir or ""),
-                log=log,
-                errors=[str(exc)],
-            )
+                exported = self._invoke(session, temp, "export", target, log,
+                                        externalized={"netlist": "netlist.net", "bom": "eda_BOM.csv", "png": "schematic.png"})
+                errors.extend(exported.get("errors", []))
+                netlist = exported.get("netlist") or ""
+                drc = exported.get("drc")
+                bom_text = exported.get("bom") or ""
+                if bom_text:
+                    bom = directory / "eda_BOM.csv"
+                    bom.write_bytes(bom_text.encode("utf-8"))
+                    artifacts["eda_bom"] = str(bom)
+                if exported.get("png"):
+                    png = directory / "schematic.png"
+                    try:
+                        data = base64.b64decode(exported["png"], validate=True)
+                        if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                            raise ValueError("EDA 导出文件没有 PNG 文件头")
+                        png.write_bytes(data)
+                        artifacts["schematic_png"] = str(png)
+                    except (binascii.Error, ValueError) as exc:
+                        errors.append(f"原理图 PNG：{exc}")
+
+                part_check = self._verify_parts(plan, netlist, bom_text)
+                artifacts["bom_check"] = str(write_json(directory / "bom_check.json", part_check))
+                errors.extend(part_check["errors"])
+
+                format_report = self._format_checks(project, name, target, log)
+        except (OSError, LcedaError, KeyError, ValueError) as exc:
+            errors.append(str(exc))
         finally:
-            if session:
-                self._close_session(session)
+            if session and not self.keep_session:
+                try:
+                    self._exec(["session", "close", "--session", session, "--destroy"], log, "close")
+                except LcedaError as exc:
+                    errors.append(str(exc))
+            if project is not None:
+                try:
+                    snapshot = directory / "project"
+                    shutil.copytree(project, snapshot)
+                    artifacts["project"] = str(snapshot / (name + ".eprj3"))
+                    if format_report.get("generated_page"):
+                        artifacts["schematic"] = str(snapshot / format_report["generated_page"])
+                except OSError as exc:
+                    errors.append(f"工程归档失败：{exc}")
+
+        return self._finish(plan, directory, artifacts, netlist, drc, format_report, errors, notes, log, start)
+
+    def _finish(
+        self, plan: DesignPlan, directory: Path, artifacts: dict[str, str], netlist: str,
+        drc: list[dict] | None, format_report: dict, errors: list[str],
+        notes: list[str], log: list[dict], start: float,
+    ) -> RunResult:
+        valid_drc = isinstance(drc, list) and all(
+            isinstance(issue, dict) and issue.get("type") in {"warn", "error", "fatalError"}
+            for issue in drc
+        )
+        counts = Counter(issue["type"] for issue in drc) if valid_drc else Counter()
+        drc_ok = valid_drc and not (counts["error"] or counts["fatalError"])
+        if not drc_ok:
+            errors.append("原理图规则检查未通过或无有效回读")
+        if not format_report["ok"]:
+            errors.append("工程格式检查未通过或未执行")
+        if netlist:
+            actual = parse_protel2(netlist)
+            actual_path = directory / "netlist.net"
+            actual_path.write_bytes(netlist.encode("utf-8"))
+            artifacts["netlist"] = str(actual_path)
+        else:
+            actual = {}
+        net_errors = verify_netlist(plan, netlist) if netlist else []
+        if not netlist:
+            errors.append("没有取得真实网表")
+        elif net_errors:
+            errors.append("真实网表比对失败")
+        artifacts["netlist_diff"] = str(write_json(directory / "netlist_diff.json", {
+            "ok": bool(netlist) and not net_errors, "status": "checked" if netlist else "not_run", "expected_nets": len(plan.nets), "actual_nets": len(actual),
+            "expected_pins": len(plan.connections), "actual_pins": sum(map(len, actual.values())),
+            "errors": net_errors,
+        }))
+        artifacts["drc"] = str(write_json(directory / "schematic_drc.json", {
+            "ok": drc_ok, "counts": dict(counts), "violations": drc, "explanations": DRC_EXPLANATIONS,
+        }))
+        artifacts["format"] = str(write_json(directory / "project_format.json", format_report))
+        artifacts["log"] = str(directory / "execution.json")
+        elapsed = round(perf_counter() - start, 3)
+        write_json(directory / "execution.json", {"ok": not errors, "duration_s": elapsed, "errors": errors, "steps": log})
+
+        for file, report in format_report.get("checks", {}).items():
+            for problem in report.get("problems", []):
+                code = problem["code"]
+                explanation = FORMAT_EXPLANATIONS.get(code, problem.get("hint") or "")
+                notes.append(f"格式 {file} {problem['severity']} {code} · {problem['message']}。{explanation}")
+        notes += [f"工程格式：{'PASS' if format_report['ok'] else 'FAIL'}", f"运行时间：{elapsed:.3f} s", *errors]
+        violations = []
+        for issue in drc if valid_drc else []:
+            rule = issue.get("rule", "")
+            instances = ", ".join(primitive.get("name", "") for primitive in issue.get("primitives", []))
+            explanation = DRC_EXPLANATIONS.get(rule, "")
+            violations.append(f"{issue['type']} {rule} [{instances}] {explanation}".rstrip())
+        return finalize_run(
+            plan, directory, backend=self.name, netlist_text=netlist, drc_passed=drc_ok if valid_drc else None,
+            drc_violations=violations, log=log, notes=notes, run_errors=errors,
+            artifacts=artifacts, netlist_errors=net_errors,
+        )

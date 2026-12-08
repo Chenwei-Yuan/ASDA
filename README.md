@@ -1,260 +1,66 @@
 # 阵列板 Copilot
 
-> 面向柔性触觉阵列的读出板自动设计 Agent
->
-> 参赛：嘉立创EDA「AI驱动硬件开发工具生态热身赛」· AI Agent 赛道
-> 官方方向：#8 窄域量产级板卡端到端自动设计 Agent（精密传感器采集前端）
-> 话题：`#嘉立创EDA AI生态热身赛`
+面向柔性触觉阵列的读出板自动设计工具。V0.1 从 YAML 生成 Nano + CD4051 原理图，在嘉立创EDA专业版中回读网表、器件和 BOM，并生成验收报告。
 
-输入「几行几列、什么主控、多大板框」，自动在嘉立创EDA专业版里生成一套可打样的触觉阵列读出板工程：原理图、PCB、BOM、Gerber、引脚对照表和验收报告。
+| 案例 | 规格 | CD4051 | 阵列接口 | 预期网络 / 连接 |
+|---|---|---:|---|---:|
+| T1 | [4×4](specs/04x04_nano.yaml) | 2 | 1 个 1×8 | 17 / 48 |
+| T2 | [8×8](specs/08x08_nano.yaml) | 2 | 2 个 1×8 | 25 / 64 |
+| T3 | [16×16](specs/16x16_nano.yaml) | 4 | 4 个 1×8 | 45 / 128 |
 
----
+## 运行
 
-## 1. 解决什么问题
+需要 Windows、Python 3.10+、PowerShell 7 和嘉立创EDA专业版 4.1.126+。本版实测 4.1.126.e878aa07 半离线模式。启动编辑器并确保立创器件库可用，随后在本目录执行：
 
-柔性触觉阵列的读出板是典型的窄域量产板卡。每换一次阵列规模（4×4、6×6、8×8、16×16），硬件工程师都要重复：
-
-1. 重新分配行/列扫描地址；
-2. 重画 CD4051（或 CD4067）级联原理图；
-3. 重排 PCB、重核封装；
-4. 重出 BOM、Gerber、引脚表；
-5. 再写一遍测试说明。
-
-现有 EDA 的 AI 功能大多停留在“聊天”和“单步操作”，没有把「阵列参数 → 可制造工程」这条链路真正跑通。
-
-**阵列板 Copilot 把这条链路做成一个垂直 Agent。**
-
----
-
-## 2. 支持矩阵（v1）
-
-| 案例 | 阵列 | 扫描 | 宿主 | 阵列连接器 | 状态 |
-|---|---|---|---|---|---|
-| T1 | 4×4 | 2× CD4051 | Arduino Nano | 1× 1×8 排针 | Mock 通过，待真实 EDA 验证 |
-| T2 | 8×8 | 2× CD4051 | Arduino Nano | 2× 1×8 排针 | Mock 通过，待真实 EDA 验证 |
-| T3 | 16×16 | 4× CD4051 | Arduino Nano | 4× 1×8 排针 | Mock 通过，待真实 EDA 验证 |
-
-**v1 明确不做**：ESP32/其它宿主、CD4067、全自动高速布线、多品牌器件替代、外壳结构。
-
----
-
-## 3. 它是怎么工作的
-
-```text
-自然语言 / YAML
-      │
-      ▼
-┌──────────────┐
-│ 规格解析与校验 │  rows/cols/host/board/mux
-└──────────────┘
-      │
-      ▼
-┌──────────────┐
-│ 电气规划器     │  扫描拓扑、地址表、去耦、连接器引脚表、BOM
-└──────────────┘
-      │ plan.json
-      ▼
-┌──────────────┐
-│ EDA 执行器     │  lceda-pro open / invoke --ext-uuid eda
-│               │  createProject → 放器件 → 连网络 → DRC → 导出
-└──────────────┘
-      │
-      ▼
-┌──────────────┐
-│ 验收与报告     │  网表比对、DRC、BOM、Gerber、引脚表、截图
-└──────────────┘
+```powershell
+python -m pip install -e ".[dev]"
+# 如果 lceda-pro 不在 PATH，填写实际的安装路径
+$env:LCEDA_CLI = 'D:/lceda-pro/lceda-pro.exe'
+.\scripts\lceda.ps1 -Arguments @('doctor')
+.\scripts\lceda.ps1 -Arguments @('run-all','--backend','lceda','--headless')
+.\scripts\lceda.ps1 -Module pytest -Arguments @('-q','-s')
 ```
 
-### 3.1 电气规划
+如需指定 Python，给脚本加 `-Python '.\.venv\Scripts\python.exe'`。PowerShell 脚本通过 UTF-8 转交 CLI 输出，可在编辑器限制 Python 直接启动 CLI 的 Windows 环境使用。允许直接调用时，同样支持 `python -m arrayboard run-all --backend lceda --headless`。
 
-- 每 8 路电极用 1 颗 CD4051；行、列分开扫描。
-- 行 mux 的 COM 接 ADC，列 mux 的 COM 接 +5V 激励。
-- 地址线 A/B/C 按轴共享；16×16 增加 `ROW_EN1` / `COL_EN1` 两组使能。
-- 每个 mux 配 100nF 去耦；ADC 加 10k 下拉。
-- 输出每个电极的「mux → 通道 → 地址码 → 主控引脚 → 连接器引脚」对照表。
+生成单个案例及复核已有网表：
 
-### 3.2 EDA 执行
-
-通过嘉立创EDA专业版官方 CLI：
-
-```text
-lceda-pro open
-lceda-pro invoke --session <id> --ext-uuid eda --code <js> --args <json>
-lceda-pro session close --session <id> --destroy
+```powershell
+.\scripts\lceda.ps1 -Arguments @('run','specs/08x08_nano.yaml','--backend','lceda','--out','build/lceda')
+python -m arrayboard verify specs/08x08_nano.yaml <实际网表路径>
 ```
 
-三段 JS 分别负责：
+只做规划、生成 YAML 或运行模拟回归：
 
-| 脚本 | 作用 |
+```powershell
+python -m arrayboard plan specs/16x16_nano.yaml
+python -m arrayboard parse "做一块 8×8 的触觉阵列读出板，板框 50×35mm" --out build/generated.yaml
+python -m arrayboard run-all --backend mock
+```
+
+## 电气约定
+
+- Nano V3 使用 5 V 供电。列 COM 提供激励，行 COM 接 ADC，ADC 以 10 kΩ 下拉，与选中交叉点形成分压。
+- 行地址 D2/D3/D4，列地址 D5/D6/D7，分别按 A/B/C 从低位到高位。每颗 CD4051 接一颗 100 nF 去耦，VSS 与 VEE 均接 GND。
+- 单组时 INH 固定为低。扩展时每颗 INH 独立接 Nano，10 kΩ 上拉，复位时默认抑制。行组 0/1 分别使用 D10/D8，列组 0/1 分别使用 D11/D9。
+- 扫描固件先把扩展组的 INH 全置高，写行列地址，再把所选组 INH 拉低，等待模拟信号稳定后采样。每个轴只允许一组导通。详细时序和边界见[架构文档](docs/architecture.md)。
+
+## 输出
+
+真实案例默认在 `build/lceda/` 下创建独立的带时间戳和随机后缀的目录。可通过 `--out` 指定证据保存根目录。EDA 在自己的工程库创建工作副本，程序关闭本次会话后归档一份 EPRJ3 文件夹工程。重新打开工程后，在图页树展开生成原理图并打开 P1。生成页路径记录在 project_format.json。
+
+| 产物 | 内容 |
 |---|---|
-| `create.js` | 创建 `.eprj3` 工程并打开，返回工程目录 |
-| `place.js` | 检索器件、放置、写位号、读引脚坐标、放网络端口、DRC |
-| `export.js` | 导出网表、BOM、原理图 PNG |
-| `pcb.js` | 板框、导入变更、自动布局、自动布线、PCB DRC、Gerber（可选） |
+| `project/*.eprj3`、`project/sch/`、`schematic.png` | 可打开的工程、原理图源文件和 EDA 渲染图 |
+| `input.yaml`、`plan.json` | 原始 YAML 和电气规划 |
+| `expected.net`、`netlist.net`、`netlist_diff.json` | 目标网表、真实 Protel2 网表及连接差异 |
+| `BOM.csv`、`eda_BOM.csv`、`bom_check.json` | 规划 BOM、EDA 原始 BOM 导出及双源物料核对 |
+| `pinmap.csv`、`host_pins.csv` | 电极和 Nano 排针的逐脚映射 |
+| `schematic_drc.json`、`project_format.json` | 原始 DRC 明细及严格格式检查 |
+| `acceptance_report.md`、`execution.json`、`environment.json` | 结论、运行时间、CLI 步骤及环境信息 |
 
-### 3.3 验收
+生成失败返回非零状态，已取得的输入、工程和 CLI 证据会保留。验收范围及当前结果见 [ACCEPTANCE.md](ACCEPTANCE.md)。V0.1 的验证范围止于原理图和文件，扫描固件、模拟性能、实物装配及 PCB 制造验证留待后续阶段。
 
-- 解析 Protel2 网表，逐网络比对「规划连接」与「实际连接」。
-- 原理图 DRC 违规数必须为 0。
-- 生成 `acceptance_report.md`、`pinmap.csv`、`BOM.csv`、`netlist.net`。
+## License
 
----
-
-## 4. 快速开始
-
-### 4.1 环境
-
-- Windows 10/11
-- Python 3.10+
-- 嘉立创EDA专业版 V4.1.60+（真实模式必需）
-- Node.js 18+（CLI 运行环境，安装包会带）
-
-### 4.2 安装
-
-```powershell
-git clone <your-repo-url>
-cd arrayboard-copilot
-python -m pip install -e .
-```
-
-### 4.3 先跑 Mock（不需要 EDA）
-
-```powershell
-python -m arrayboard plan specs/08x08_nano.yaml
-python -m arrayboard run specs/08x08_nano.yaml --backend mock
-```
-
-预期：`[PASS] backend=mock ... netlist_errors=0`，并在 `build/mock/tactile-8x8-nano/` 下生成 BOM、引脚表、网表、验收报告。
-
-### 4.4 再跑真实 EDA
-
-1. 手动启动嘉立创EDA专业版并登录。
-2. 确认 CLI 能连上：
-
-```powershell
-python -m arrayboard doctor
-```
-
-预期：
-
-```json
-{
-  "ok": true,
-  "connected": true,
-  "endpoint": "http://127.0.0.1:xxxxx"
-}
-```
-
-3. 生成 8×8 原理图：
-
-```powershell
-python -m arrayboard run specs/08x08_nano.yaml --backend lceda
-```
-
-4. 加 PCB 阶段（板框、布局、布线、Gerber）：
-
-```powershell
-python -m arrayboard run specs/08x08_nano.yaml --backend lceda --pcb
-```
-
-### 4.5 自然语言输入
-
-```powershell
-python -m arrayboard parse "做一块 8×8 的触觉阵列读出板，板框 50×35mm" --out specs/generated.yaml
-```
-
-接大模型（OpenAI 兼容接口）：
-
-```powershell
-$env:LLM_API_KEY="sk-..."
-$env:LLM_BASE_URL="https://api.deepseek.com/v1"
-$env:LLM_MODEL="deepseek-chat"
-python -m arrayboard parse "..." --out specs/generated.yaml --llm
-```
-
----
-
-## 5. 命令一览
-
-| 命令 | 作用 |
-|---|---|
-| `python -m arrayboard doctor` | 检查 `lceda-pro` 是否连接编辑器 |
-| `python -m arrayboard plan <spec>` | 只做电气规划，输出器件/网络/BOM |
-| `python -m arrayboard run <spec> --backend mock` | 无 EDA 的回归测试 |
-| `python -m arrayboard run <spec> --backend lceda [--pcb]` | 真实生成工程 |
-| `python -m arrayboard run-all --backend mock` | 跑全部 3 个案例 |
-| `python -m arrayboard parse "<文本>" --out <yaml>` | 自然语言 → 规格 |
-| `python -m arrayboard verify <spec> <netlist>` | 用已有网表核对规划 |
-
----
-
-## 6. 产物说明
-
-一个案例跑完后，工程目录下应有：
-
-| 文件 | 说明 |
-|---|---|
-| `*.eprj3` | 嘉立创EDA专业版工程 |
-| `netlist.net` | Protel2 网表 |
-| `BOM.csv` | 自算 BOM（含立创编号、位号、数量） |
-| `eda_BOM.csv` | EDA 导出的 BOM（真实模式） |
-| `pinmap.csv` | 电极 → mux → 地址 → 主控 → 连接器引脚表 |
-| `host_pins.csv` | Nano 排针逐脚映射 |
-| `schematic.png` | 原理图截图（真实模式） |
-| `acceptance_report.md` | 验收报告（PASS/FAIL + 统计 + DRC + 网表比对） |
-| `plan.json` | 完整设计计划，可复现 |
-
----
-
-## 7. 目录结构
-
-```text
-arrayboard-copilot/
-├── config/
-│   ├── parts.yaml          # 器件库映射（立创编号、引脚、通道）
-│   └── hosts.yaml          # 宿主排针映射（Nano）
-├── specs/
-│   ├── 04x04_nano.yaml
-│   ├── 08x08_nano.yaml
-│   └── 16x16_nano.yaml
-├── src/arrayboard/
-│   ├── spec.py             # 规格模型与校验
-│   ├── planner.py          # 电气规划器
-│   ├── netlist.py          # Protel2 解析与比对
-│   ├── backend.py          # 后端抽象与统一收尾
-│   ├── mock.py             # Mock 后端
-│   ├── lceda.py            # 嘉立创EDA CLI 后端
-│   ├── agent.py            # 自然语言 → 规格
-│   ├── report.py           # BOM / 引脚表 / 验收报告
-│   ├── cli.py              # 命令行
-│   └── js/                 # 在 EDA 里执行的 JS
-├── tests/
-├── docs/
-├── scripts/
-├── ACCEPTANCE.md
-└── README.md
-```
-
----
-
-## 8. 已知限制（v1，如实写）
-
-1. **真实 EDA 链路尚在联调**：当前仓库的 3 个案例先通过 Mock 后端验证规划、网表比对和报告链路；`lceda` 后端代码已完成，但需要在安装专业版的机器上跑通并留档。
-2. **只支持 Nano + CD4051 + 1×8 排针**：ESP32、CD4067、FPC 连接器在路线图中。
-3. **PCB 阶段是实验性的**：自动布局/自动布线的质量不做保证；v1 验收以原理图闭环、BOM、网表、DRC 为主，PCB 结果单独记录。
-4. **网络连接方式**：v1 用网络端口（net port）连接，优先保证电气正确和可验证；后续会改成更接近人工画法的总线走线。
-5. **不做器件替代**：BOM 只保证所列立创编号；缺货时报告失败，不自动换料。
-
----
-
-## 9. 开发计划与验收
-
-- 10 周里程碑：[`../02_开发记录/10周计划.md`](../02_开发记录/10周计划.md)
-- 验收表：[`ACCEPTANCE.md`](ACCEPTANCE.md)
-- 报名立项底稿：[`../00_报名立项/立项表.md`](../00_报名立项/立项表.md)
-
----
-
-## 10. License
-
-MIT，见 [`LICENSE`](LICENSE)。
+[MIT](LICENSE)

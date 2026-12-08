@@ -88,7 +88,7 @@ class DesignSpec:
 
     @property
     def needs_group_enable(self) -> bool:
-        """每轴超过 8 路时，需要第二颗 mux 的使能控制。"""
+        """每轴超过 8 路时，分别控制该轴两颗 mux 的 INH。"""
         return self.row_muxes > 1 or self.col_muxes > 1
 
 
@@ -116,8 +116,8 @@ def load_spec(path: str | Path) -> DesignSpec:
     if not path.exists():
         raise SpecError(f"规格文件不存在：{path}")
     try:
-        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except yaml.YAMLError as exc:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+    except (UnicodeError, OSError, yaml.YAMLError) as exc:
         raise SpecError(f"YAML 解析失败：{exc}") from exc
     if not isinstance(raw, dict):
         raise SpecError("规格文件顶层必须是映射（dict）")
@@ -148,6 +148,10 @@ def load_spec(path: str | Path) -> DesignSpec:
             f"v1 只支持 connector: header-1x8，当前为 {connector!r}"
         )
 
+    for data in (raw, array_raw):
+        if data.get("mux", "cd4051") != "cd4051":
+            raise SpecError(f"V0.1 只支持 mux: cd4051，当前为 {data['mux']!r}")
+
     host_raw = _req(raw, "host", "顶层")
     if not isinstance(host_raw, dict):
         raise SpecError("host 必须是映射")
@@ -155,8 +159,8 @@ def load_spec(path: str | Path) -> DesignSpec:
     if board != "nano":
         raise SpecError(f"v1 只支持 host.board: nano，当前为 {board!r}")
     supply = _as_float(host_raw.get("supply_v", 5), "host.supply_v")
-    if supply not in (3.3, 5.0):
-        raise SpecError(f"host.supply_v 只支持 3.3 或 5，当前为 {supply}")
+    if supply != 5.0:
+        raise SpecError(f"Nano + CD4051 的 host.supply_v 必须为 5，当前为 {supply}")
     adc_pin = str(host_raw.get("adc_pin", "A0"))
     if not re.fullmatch(r"A[0-7]", adc_pin):
         raise SpecError(f"host.adc_pin 必须是 A0–A7，当前为 {adc_pin!r}")
