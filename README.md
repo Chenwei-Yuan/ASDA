@@ -1,6 +1,6 @@
 # 阵列板 Copilot
 
-面向柔性触觉阵列的读出板自动设计工具。V0.1 从 YAML 生成 Nano + CD4051 原理图，在嘉立创EDA专业版中回读网表、器件和 BOM，并生成验收报告。
+面向柔性触觉阵列的读出板自动设计工具。V0.1.1 从 YAML 生成 Nano + CD4051 原理图，在嘉立创EDA专业版中回读网表、器件和 BOM，并生成验收报告。
 
 | 案例 | 规格 | CD4051 | 阵列接口 | 预期网络 / 连接 |
 |---|---|---:|---|---:|
@@ -10,32 +10,43 @@
 
 ## 运行
 
-需要 Windows、Python 3.10+、PowerShell 7 和嘉立创EDA专业版 4.1.126+。本版实测 4.1.126.e878aa07 半离线模式。启动编辑器并确保立创器件库可用，随后在本目录执行：
+项目脚本使用 Windows 上的 PowerShell 7（`pwsh.exe`）和项目独立的 CPython 3.12.x。嘉立创EDA专业版需要 4.1.126 或以上。本机验收使用 Python 3.12.14、PowerShell 7.7.0 和 EDA 4.1.126.e878aa07 半离线模式。Windows PowerShell 5.1 的输出编码及参数转交方式不同，项目脚本要求 PowerShell 7。
+
+在正式仓库打开 PowerShell 7，初始化环境并启动 EDA 后执行：
 
 ```powershell
-python -m pip install -e ".[dev]"
-# 如果 lceda-pro 不在 PATH，填写实际的安装路径
+.\scripts\setup.ps1
 $env:LCEDA_CLI = 'D:/lceda-pro/lceda-pro.exe'
-.\scripts\lceda.ps1 -Arguments @('doctor')
-.\scripts\lceda.ps1 -Arguments @('run-all','--backend','lceda','--headless')
-.\scripts\lceda.ps1 -Module pytest -Arguments @('-q','-s')
+.\scripts\doctor.ps1
+.\scripts\lceda.ps1 -Arguments @('run-all','--backend','lceda','--headless','--reopen')
+.\scripts\test.ps1 -Arguments @('-q')
 ```
 
-如需指定 Python，给脚本加 `-Python '.\.venv\Scripts\python.exe'`。PowerShell 脚本通过 UTF-8 转交 CLI 输出，可在编辑器限制 Python 直接启动 CLI 的 Windows 环境使用。允许直接调用时，同样支持 `python -m arrayboard run-all --backend lceda --headless`。
+使用 [requirements.txt](requirements.txt) 中锁定的依赖版本。初始化脚本优先通过现有 `uv` 安装依赖，也支持虚拟环境内的 pip。Python 3.12 可由 `uv`、Windows Launcher 或 PATH 查找。查找失败时使用 `.\scripts\setup.ps1 -Python 'C:/实际路径/python.exe'`。默认使用 `.venv`。另建环境可传 `-Venv`，随后给 `doctor.ps1`、`test.ps1` 或 `lceda.ps1` 传对应的 `-Python`。若 CLI 不在 PATH，填写实际的 `LCEDA_CLI` 或传 `-Cli`。
 
-生成单个案例及复核已有网表：
+若 `pwsh` 不在 PATH，可从 CMD 使用 PowerShell 7 可执行文件的完整路径。标准安装示例如下：
 
-```powershell
-.\scripts\lceda.ps1 -Arguments @('run','specs/08x08_nano.yaml','--backend','lceda','--out','build/lceda')
-python -m arrayboard verify specs/08x08_nano.yaml <实际网表路径>
+```bat
+"C:\Program Files\PowerShell\7\pwsh.exe" -NoProfile -File "scripts\setup.ps1" -Python "C:\实际安装目录\python.exe"
+"C:\Program Files\PowerShell\7\pwsh.exe" -NoProfile -File "scripts\doctor.ps1" -Cli "D:\lceda-pro\lceda-pro.exe"
 ```
 
-只做规划、生成 YAML 或运行模拟回归：
+非标准安装使用本机 PowerShell 7 位置。包含空格、中文和 `#` 的仓库、虚拟环境与 EDA 输出路径已实测。
+
+### 独立重开归档
 
 ```powershell
-python -m arrayboard plan specs/16x16_nano.yaml
-python -m arrayboard parse "做一块 8×8 的触觉阵列读出板，板框 50×35mm" --out build/generated.yaml
-python -m arrayboard run-all --backend mock
+.\scripts\lceda.ps1 -Arguments @('reopen','specs/08x08_nano.yaml','D:/某次案例/project/某次案例.eprj3')
+.\scripts\test.ps1 -Offline -Arguments @('-q')
+```
+
+`reopen` 使用同批次的 `project_format.json` 定位生成图页。单独分发工程时，可传 `--page 'sch/Schematic1/P1.esch2'` 指明工程内图页。每次使用新 EDA 会话，核查活动工程和图页后导出真实网表和 DRC。诊断保存在独立输出目录。复现三轮时，在三个新 `--out` 目录分别执行 `run-all --backend lceda --headless --reopen`。
+
+只做规划或 Mock 回归可使用项目解释器：
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 -m arrayboard plan specs/16x16_nano.yaml
+.\.venv\Scripts\python.exe -X utf8 -m arrayboard run-all --backend mock
 ```
 
 ## 电气约定
@@ -59,7 +70,7 @@ python -m arrayboard run-all --backend mock
 | `schematic_drc.json`、`project_format.json` | 原始 DRC 明细及严格格式检查 |
 | `acceptance_report.md`、`execution.json`、`environment.json` | 结论、运行时间、CLI 步骤及环境信息 |
 
-生成失败返回非零状态，已取得的输入、工程和 CLI 证据会保留。验收范围及当前结果见 [ACCEPTANCE.md](ACCEPTANCE.md)。V0.1 的验证范围止于原理图和文件，扫描固件、模拟性能、实物装配及 PCB 制造验证留待后续阶段。
+生成失败返回非零状态，已取得的输入、工程和 CLI 证据会保留。验收范围及当前结果见 [ACCEPTANCE.md](ACCEPTANCE.md)。V0.1.1 的验证范围止于原理图和文件，扫描固件、模拟性能、实物装配及 PCB 制造验证留待后续阶段。
 
 ## License
 

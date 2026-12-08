@@ -19,6 +19,7 @@ from time import perf_counter
 from typing import Any
 from uuid import uuid4
 
+from .archive import archive_target
 from .backend import RunResult, finalize_run
 from .netlist import parse_protel2, parse_protel2_parts, render_protel2, verify_netlist
 from .planner import DesignPlan
@@ -84,11 +85,16 @@ class LcedaBackend:
 
     def _transport(self, args: list[str], timeout: int) -> tuple[int, str, str]:
         if os.getenv("ARRAYBOARD_LCEDA_STDIO") == "1":
-            print("\nARRAYBOARD_LCEDA " + json.dumps({"cli": self.cli, "args": args}), flush=True)
+            request = {"cli": self.cli, "command_line": subprocess.list2cmdline(args), "timeout_s": timeout}
+            print("\nARRAYBOARD_LCEDA " + json.dumps(request), flush=True)
             line = sys.stdin.readline()
             if not line:
                 raise LcedaError("PowerShell CLI relay closed without a response")
             response = json.loads(line)
+            if response.get("timed_out"):
+                raise subprocess.TimeoutExpired(
+                    [self.cli, *args], timeout, response["stdout"].encode("utf-8"), response["stderr"].encode("utf-8")
+                )
             return response["returncode"], response["stdout"].strip(), response["stderr"].strip()
 
         # EDA writes large results to stdout. Disk handles bound the wait on
@@ -103,8 +109,8 @@ class LcedaBackend:
 
     def _exec(
         self, args: list[str], log: list[dict], step: str, *, timeout: int = 60,
-        externalized: dict[str, str] | None = None,
-    ) -> dict:
+        externalized: dict[str, str] | None = None, value_type: type = dict,
+    ) -> Any:
         start = perf_counter()
         entry = {"step": step, "command": [self.cli, *args]}
         log.append(entry)
@@ -132,8 +138,8 @@ class LcedaBackend:
             if returncode or not payload["ok"]:
                 error = payload.get("error") or {}
                 raise LcedaError(f"{step} 失败（exit={returncode}）：{error.get('code', '')} {error.get('message') or stderr}")
-            if not isinstance(value, dict):
-                raise LcedaError(f"{step} 的 CLI 返回缺少结果对象")
+            if not isinstance(value, value_type):
+                raise LcedaError(f"{step} 的 CLI 返回结果类型错误")
             return value
         except subprocess.TimeoutExpired as exc:
             entry["stdout"] = (exc.stdout or b"").decode("utf-8-sig", errors="backslashreplace")
@@ -272,7 +278,7 @@ class LcedaBackend:
                 retain_input(plan.spec.source_path, directory)
                 artifacts["input"] = str(directory / "input.yaml")
             if self.with_pcb:
-                raise LcedaError("V0.1 只执行原理图生成，--pcb 留待后续版本。")
+                raise LcedaError("V0.1.1 只执行原理图生成，--pcb 留待后续版本。")
             environment = self.doctor(log)
             artifacts["environment"] = str(write_json(directory / "environment.json", environment))
             if not environment["ok"]:
@@ -352,6 +358,103 @@ class LcedaBackend:
                     errors.append(f"工程归档失败：{exc}")
 
         return self._finish(plan, directory, artifacts, netlist, drc, format_report, errors, notes, log, start)
+
+    def reopen(
+        self, plan: DesignPlan, manifest: Path, *,
+        output_root: str | Path | None = None, page_source: str | None = None,
+    ) -> RunResult:
+        """Open an archived project in a new session and verify fresh EDA output."""
+        start = perf_counter()
+        directory = new_run_dir(output_root or self.root, "reopen-" + plan.spec.name)
+        manifest = manifest.resolve()
+        expected = directory / "expected.net"
+        expected.write_text(render_protel2(plan), encoding="utf-8")
+        errors: list[str] = []
+        log: list[dict] = []
+        artifacts = {"project": str(manifest), "expected_netlist": str(expected)}
+        session = None
+        netlist = ""
+        drc = None
+
+        try:
+            request = archive_target(manifest, page_source)
+            environment = self.doctor(log)
+            if not environment["ok"]:
+                raise LcedaError(environment["error"])
+            sessions = self._exec(["session", "list"], log, "sessions_before", value_type=list)
+            live = [item for item in sessions if item.get("status") != "closed"]
+            # The observed session list includes closed historical entries. On
+            # builds with no status, treat reported sessions as potentially live.
+            path_key = os.path.normcase(str(manifest))
+            if any(item.get("path") and os.path.normcase(str(Path(item["path"]).resolve())) == path_key
+                   for item in live):
+                raise LcedaError("目标归档已有打开的会话，请先关闭该会话以进行独立重开。")
+            opened = self._exec(
+                ["open", "--path", str(manifest), "--headless", str(self.headless).lower()],
+                log, "open_archive", timeout=30,
+            )
+            session_id = opened.get("sessionId")
+            if not session_id or any(item.get("sessionId") == session_id for item in live):
+                raise LcedaError("EDA 没有返回可独立使用的新会话")
+            session = session_id
+            if not opened.get("path") or os.path.normcase(str(Path(opened["path"]).resolve())) != path_key:
+                raise LcedaError("EDA 会话路径与目标归档不一致")
+            with TemporaryDirectory(prefix="arrayboard-reopen-") as temp:
+                checkpoint = self._invoke(
+                    session, Path(temp), "reopen", request, log, timeout=60,
+                    externalized={"netlist": "netlist.net"},
+                )
+            if isinstance(checkpoint.get("netlist"), str):
+                netlist = checkpoint["netlist"]
+            drc = checkpoint.get("drc")
+            if checkpoint.get("ok") is not True:
+                errors.append(f"归档重开未就绪，阶段 {checkpoint.get('stage', 'unknown')}，详见 execution.json")
+            errors.extend(checkpoint.get("errors", []))
+        except (OSError, LcedaError, ValueError) as exc:
+            errors.append(str(exc))
+        finally:
+            if session:
+                try:
+                    self._exec(["session", "close", "--session", session, "--destroy"], log, "close_archive")
+                except LcedaError as exc:
+                    errors.append(str(exc))
+
+        net_errors = verify_netlist(plan, netlist) if netlist else []
+        if netlist:
+            actual_path = directory / "netlist.net"
+            actual_path.write_bytes(netlist.encode("utf-8"))
+            artifacts["netlist"] = str(actual_path)
+        if not netlist or net_errors:
+            errors.append("重开后未取得有效网表或网表比对有差异")
+        actual = parse_protel2(netlist)
+        artifacts["netlist_diff"] = str(write_json(directory / "netlist_diff.json", {
+            "ok": bool(netlist) and not net_errors, "status": "checked" if netlist else "not_run",
+            "expected_nets": len(plan.nets), "actual_nets": len(actual),
+            "expected_pins": len(plan.connections), "actual_pins": sum(map(len, actual.values())),
+            "errors": net_errors,
+        }))
+        valid_drc = isinstance(drc, list) and all(
+            isinstance(issue, dict) and issue.get("type") in {"warn", "error", "fatalError"} for issue in drc
+        )
+        counts = Counter(issue["type"] for issue in drc) if valid_drc else Counter()
+        unexplained = sorted({str(issue.get("rule")) for issue in (drc if valid_drc else [])
+                              if issue["type"] == "warn" and issue.get("rule") not in DRC_EXPLANATIONS})
+        drc_ok = valid_drc and not (counts["error"] or counts["fatalError"] or unexplained)
+        if not drc_ok:
+            errors.append(f"重开后的 DRC 未通过或未回读。未解释警告：{unexplained}")
+        artifacts["drc"] = str(write_json(directory / "schematic_drc.json", {
+            "ok": drc_ok, "counts": {key: counts[key] for key in ("error", "fatalError", "warn")},
+            "violations": drc, "explanations": DRC_EXPLANATIONS, "unexplained": unexplained,
+        }))
+        artifacts["log"] = str(write_json(directory / "execution.json", {
+            "ok": not errors, "duration_s": round(perf_counter() - start, 3),
+            "archive": str(manifest), "session_id": session, "errors": errors, "steps": log,
+        }))
+        return RunResult(
+            ok=not errors, backend="lceda-reopen", project_dir=str(directory), artifacts=artifacts,
+            drc_passed=drc_ok if valid_drc else None, netlist_errors=net_errors,
+            netlist_text=netlist, errors=errors, log=log,
+        )
 
     def _finish(
         self, plan: DesignPlan, directory: Path, artifacts: dict[str, str], netlist: str,

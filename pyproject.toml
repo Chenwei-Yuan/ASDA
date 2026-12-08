@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "arrayboard-copilot"
-version = "0.1.0"
+version = "0.1.1"
 description = "面向柔性触觉阵列的读出板自动设计 Agent"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -27,4 +27,3 @@ arrayboard = ["js/*.js"]
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
-addopts = "-q"

@@ -6,10 +6,30 @@ __pycache__/
 .venv/
 venv/
 
-# 构建与临时产物
-build/
-dist/
+# 构建、暂存与 pytest 在仓库内的临时目录
+/build/
+/dist/
+/tmp/
+/tmp-*/
+/tmp*.build-temp/
+/pip-ephem-wheel-cache-*/
+/pytest-of-*/
+/arrayboard-cli-*/
+/arrayboard-eda-*/
+/arrayboard-reopen-*/
 *.log
+
+# 私有工程和本机证据保存在竞赛项目的 99_过程留档
+/evidence/
+/99_过程留档/
+/private/
+*.eprj2
+*.eprj3
+*.esch2
+*.epcb2
+*.epan2
+*.ecfg
+*.net
 
 # 环境变量与密钥
 .env
@@ -19,6 +39,5 @@ dist/
 .vscode/
 .idea/
 
-# 例外：保留过程证据
-!docs/evidence/
-!docs/evidence/**
+# 已提交的历史文字摘要继续保留，新增实机证据留在仓库外。
+/docs/evidence/*

@@ -9,12 +9,10 @@
 ## 常用命令
 
 ```powershell
-python -m pip install -e .
-python -m pytest -q
-python -m arrayboard plan specs/08x08_nano.yaml
-python -m arrayboard run-all --backend mock
-python -m arrayboard doctor
-python -m arrayboard run specs/04x04_nano.yaml --backend lceda
+./scripts/setup.ps1
+./scripts/doctor.ps1
+./scripts/test.ps1 -Arguments @('-q')
+./scripts/lceda.ps1 -Arguments @('run-all','--backend','lceda','--headless','--reopen')
 ```
 
 ## 硬规则
@@ -31,5 +29,5 @@ python -m arrayboard run specs/04x04_nano.yaml --backend lceda
 - `src/arrayboard/`：Python 包；`js/` 是在 EDA 内执行的脚本。
 - `config/`：器件库与宿主映射。
 - `specs/`：三个必测案例。
-- `tests/`：单元测试；`test_real_cli.py` 无 EDA 时自动跳过。
+- `tests/`：单元及实机测试。`scripts/test.ps1` 默认要求真实 EDA，`-Offline` 显式只跑离线测试。
 - `docs/evidence/`：证据；`../99_过程留档/`：按周归档。

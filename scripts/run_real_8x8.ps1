@@ -1,7 +1,8 @@
+#Requires -Version 7.0
 param(
     [switch]$Pcb,
     [switch]$Headless,
-    [string]$Python = 'python',
+    [string]$Python = (Join-Path $PSScriptRoot '../.venv/Scripts/python.exe'),
     [string]$Cli,
     [string]$Out
 )

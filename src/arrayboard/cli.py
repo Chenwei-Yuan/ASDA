@@ -99,12 +99,30 @@ def _plan_for_run(args, path: str | Path) -> DesignPlan:
         raise
 
 
+def _reopen_generated(args, backend, plan: DesignPlan, result: RunResult) -> bool:
+    if not result.ok or not args.reopen:
+        return result.ok
+    reopened = backend.reopen(
+        plan, Path(result.artifacts["project"]), output_root=Path(result.project_dir) / "reopen",
+    )
+    _print_result(reopened)
+    return reopened.ok
+
+
+def cmd_reopen(args) -> int:
+    plan = build_plan(load_spec(args.spec), config_dir=args.config)
+    backend = LcedaBackend(cli=args.cli, headless=not args.visible, root=args.out)
+    result = backend.reopen(plan, Path(args.manifest), page_source=args.page)
+    _print_result(result)
+    return 0 if result.ok else 1
+
+
 def cmd_run(args) -> int:
     plan = _plan_for_run(args, args.spec)
     backend = _backend(args)
     result = backend.run(plan, Path(args.project_dir) if args.project_dir else None)
     _print_result(result)
-    return 0 if result.ok else 1
+    return 0 if _reopen_generated(args, backend, plan, result) else 1
 
 
 def cmd_run_all(args) -> int:
@@ -125,7 +143,7 @@ def cmd_run_all(args) -> int:
         backend = _backend(args)
         result = backend.run(plan, None)
         print(result.summary())
-        if not result.ok:
+        if not _reopen_generated(args, backend, plan, result):
             failures += 1
             for item in result.errors:
                 print(f"  - {item}")
@@ -183,6 +201,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cli", default=None)
     p.add_argument("--headless", action="store_true")
     p.add_argument("--pcb", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--reopen", action="store_true", help="从归档独立重开并复验真实网表和 DRC")
     p.set_defaults(func=cmd_run)
 
     p = sub.add_parser("run-all", help="跑 specs 目录下全部案例")
@@ -193,7 +212,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cli", default=None)
     p.add_argument("--headless", action="store_true")
     p.add_argument("--pcb", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--reopen", action="store_true", help="逐一从归档独立重开并复验")
     p.set_defaults(func=cmd_run_all)
+
+    p = sub.add_parser("reopen", help="用独立 EDA 会话验收归档工程")
+    _add_spec_arg(p)
+    p.add_argument("manifest", help="EPRJ3 工程清单路径")
+    p.add_argument("--page", help="工程内的 .esch2 路径，缺省使用生成报告定位")
+    p.add_argument("--out", help="重开证据根目录")
+    p.add_argument("--cli", help="EDA CLI 可执行文件路径")
+    p.add_argument("--config", help="器件配置目录")
+    p.add_argument("--visible", action="store_true", help="使用可见编辑器会话")
+    p.set_defaults(func=cmd_reopen)
 
     p = sub.add_parser("parse", help="自然语言 -> YAML 规格")
     p.add_argument("text")
@@ -213,6 +243,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if getattr(args, "reopen", False) and args.backend != "lceda":
+        parser.error("--reopen 需要 --backend lceda")
     try:
         return int(args.func(args))
     except SpecError as exc:
