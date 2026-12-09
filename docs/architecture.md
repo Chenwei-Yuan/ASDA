@@ -1,4 +1,4 @@
-# 阵列板 Copilot V0.2.1 架构
+# 阵列板 Copilot V0.2.3 架构
 
 ```text
 YAML → 规格校验 → 电气规划 → 真实器件匹配 → EDA 原理图
@@ -7,6 +7,13 @@ YAML → 规格校验 → 电气规划 → 真实器件匹配 → EDA 原理图
 ```
 
 `spec.py` 校验输入。 `planner.py` 按行列数计算复用器、地址、使能、连接器、分压与去耦。器件编号、EDA 封装、通道脚位和 Nano 排针定义来自 `config/`。真实入口为 `lceda.py` 和 `js/`。 `netlist.py`、`report.py` 供真实和 Mock 后端共用。
+
+## V0.2.3 制造准备整改
+
+- 阵列接口角色由 `spec.array.connector` 决定：`header-1x8`（公针）或 `header-1x8-female`（母座）。8×8 用母座，4×4/16×16 保持公针。
+- 去耦布置改为 0.2 mm 网格穷举，目标 `d(VDD,pad1)+d(pad2,GND)`，pad1 不得离 VDD 超过 4.0 mm；硬约束仍是板边、器件间隙和 Nano/USB 禁布区。
+- 工程格式校验不再接受白名单：`pcb.repair_editor_records` 在 EDA 会话关闭后对归档快照补齐官方 schema 必填字段，再由 `project_format.json` 以 `error=0` 判定。
+- 归档快照是交付物；编辑器再保存不会覆盖修复后的文件。
 
 ## 电气路径
 
@@ -62,3 +69,20 @@ PowerShell 7 从 EDA CLI 的原始标准输出文件按 UTF-8 读取 JSON。调�
 板框为 OUTLINE 层闭合矩形，坐标用 mil，1 mil 等于 0.0254 mm。铜层数按 YAML 写入。读取已启用的信号层验证板层，`getAllLayers` 同时包含禁用的内层定义，所以只统计启用项。初始布局使用顶层、0.50 mm 器件距板边和 0.25 mm 封装包围盒间距。行列 MUX 各自邻近去耦，分压电阻归入行扫描区。电极接口沿上边和右边布置，面向相应边缘预留插拔方向。适配 A000005 的 Nano 排母按同一机械组放置，逐针核查排距、针距、孔径和 USB 侧。45×18 mm 宿主包络之外，沿 USB 口预留 10 mm 宽的插拔走廊，该值是布局裕量。
 
 `pcb_Document.save` 返回后在 12 秒内从磁盘读取 PCB 文档头和实际器件位置。归档再用新的会话核对关联、真实 PCB 器件、坐标、铜层、板框、网络与 DRC。采集原始 `checkDetailed` 返回及实际飞线列表。`No Connection` 只有归属实际已命名飞线网络时才计为预期未布线。规则检查失败项或其他告警会让 PCB 验收失败。 [嘉立创EDA CLI 文档](https://prodocs.lceda.cn/cn/api/guide/cli.html)
+
+## V0.2.2 自动布局与布线
+
+```text
+已核对 PCB → 面向制造布局（去耦贴近、禁布区、通道）
+   → route.routing_plan（分类/优先级/铜层方向）→ 官方引擎 startAutoRouting 逐档尝试
+   → 回读铜箔 → 几何连通性 + 短路 + 游离铜 + DRC 判定 → 保存 → 磁盘核对 → 归档重开
+```
+
+布局在 V0.2.1 基础上只做位置优化，不改拓扑、板框、封装与规则。`pcb._cap_placement` 以 VDD 焊盘为起点枚举方向、距离与旋转，最小化 `dist(pad1→VDD)+dist(pad2→GND)`；`fits` 统一校核板边、器件间距、Nano 包络与 USB 禁布区；放置顺序固定为 mux → 分压电阻 → INH 上拉 → 去耦电容，避免抢占。三案去耦到供电焊盘由约 4.13 mm 降至 2.2 mm。
+
+布线由 `route.py` 规划、`js/route.js` 执行。网络分类为 `PWR/GND/ADC/ADDR/ELECTRODE/SIGNAL`，优先级 40/30/25/20/10/15；铜层按板层取 `[1,2]` 或 `[1,2,15,16]`，层方向 H/V 交替并在第二档翻转；重试阶梯为 `ultra-fast/HV → ultra-fast/VH → ultra-fast/relaxed → completion/classic`，达到飞线 0 且无 DRC 违规即停止。引擎返回的 jobId 由 `getAutoJobStatus` 轮询，经典档用阻塞式 `autoRouting`。
+
+判定不信任引擎自报。按真实焊盘形状（圆、胶囊、矩形）与走线宽度重建铜箔，过孔视为贯通所有铜层，通孔焊盘按 layer 12 处理；并查集求同网连通岛，同时检查跨网接触、无网络铜以及铜是否真的落在焊盘上，容差 0.012 mm。`evaluate` 汇总为“剩余飞线 / 物理连通 / 短路 / 游离铜 / 无网络铜 / DRC”六类原因，`diagnose` 给出逐网诊断。保存后 `pcb.persisted_routing` 核对磁盘 LINE/VIA 记录数，重开时再次复算并比对 `matches_original`。
+
+保存后的时序坑：`pcb_Document.save()` 返回时 PCB 页签仍激活，`dmt_Project.getCurrentProjectInfo()` 会短暂（实测超过 28 s）返回空。布线阶段因此不读项目树，改用激活 PCB 的 `getCurrentPcbInfo()` 确认身份，必要时重新 `openDocument/activateDocument/waitForDocumentReady`。
+

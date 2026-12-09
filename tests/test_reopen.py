@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -53,6 +54,16 @@ def test_archive_without_report_requires_explicit_page(archive):
     with pytest.raises(ValueError, match="--page"):
         archive_target(archive)
     assert archive_target(archive, "sch/target/P1.esch2")["pageId"] == "p-a"
+
+
+def test_archive_without_report_recovers_the_board_page(archive):
+    report = archive.parent.parent / "project_format.json"
+    report.rename(report.with_suffix(".saved"))
+    data = json.loads(archive.read_text(encoding="utf-8"))
+    data["profile"]["boards"] = {"b-a": {"uuid": "b-a", "pcb": "pcb-a"}}
+    data["profile"]["schematics"]["sch-a"]["board"] = "b-a"
+    write_json(archive, data)
+    assert archive_target(archive)["pageId"] == "p-a"
 
 
 def test_reopen_fails_on_unready_and_closes_only_owned_session(archive, tmp_path, monkeypatch):

@@ -87,6 +87,12 @@ class DesignSpec:
         return self.rows * self.cols
 
     @property
+    def connector_part(self) -> str:
+        """阵列接口在 parts.yaml 中的角色键。"""
+        return {"header-1x8": "header_1x8",
+                "header-1x8-female": "header_1x8_female"}[self.array.connector]
+
+    @property
     def needs_group_enable(self) -> bool:
         """每轴超过 8 路时，分别控制该轴两颗 mux 的 INH。"""
         return self.row_muxes > 1 or self.col_muxes > 1
@@ -143,9 +149,9 @@ def load_spec(path: str | Path) -> DesignSpec:
     if not (5 <= pitch <= 100):
         raise SpecError(f"array.pitch_mm 必须在 5–100 之间，当前为 {pitch}")
     connector = str(array_raw.get("connector", "header-1x8"))
-    if connector != "header-1x8":
+    if connector not in ("header-1x8", "header-1x8-female"):
         raise SpecError(
-            f"v1 只支持 connector: header-1x8，当前为 {connector!r}"
+            f"v1 只支持 connector: header-1x8 / header-1x8-female，当前为 {connector!r}"
         )
 
     for data in (raw, array_raw):

@@ -7,6 +7,7 @@ from itertools import combinations
 import json
 from math import hypot, isfinite
 from pathlib import Path
+from time import sleep
 
 from .planner import DesignPlan
 
@@ -14,6 +15,7 @@ MM_PER_MIL = 0.0254
 EDGE = 0.50
 GAP = 0.25
 TOL = 0.012
+CAP_VDD_LIMIT_MM = 4.0
 NANO_WIDTH = 18.0
 NANO_ENVELOPE = 45.0
 NANO_PITCH = 2.54
@@ -132,6 +134,47 @@ def footprint_models(plan: DesignPlan, data: dict) -> dict[str, tuple[dict, dict
     return models
 
 
+def _cap_placement(models, cap: str, vdd: tuple[float, float], gnd: tuple[float, float],
+                   fits) -> tuple[float, float, int] | None:
+    """Place the decoupling capacitor to minimise the real supply loop.
+
+    V0.2.3 replaces the four-ray / six-distance probe with a deterministic
+    0.2 mm grid search around the multiplexer. Every candidate keeps pad 1 on
+    the supply side and pad 2 on the ground side, and is scored by the actual
+    loop ``d(VDD, pad1) + d(pad2, GND)``. Pad 1 may not move farther than
+    ``CAP_VDD_LIMIT_MM`` from VDD, so a shorter total loop can never be bought
+    by abandoning the supply pin. Board edge, component gap and the Nano/USB
+    keep-out remain hard limits inside ``fits``.
+    """
+    geometry = models[cap][1]
+    step = 0.2
+    x0 = min(vdd[0], gnd[0]) - 12.0
+    x1 = max(vdd[0], gnd[0]) + 12.0
+    y0 = min(vdd[1], gnd[1]) - 12.0
+    y1 = max(vdd[1], gnd[1]) + 12.0
+    best = None
+    for angle in (0, 90, 180, 270):
+        dx1, dy1 = _offset(geometry, "1", angle)
+        dx2, dy2 = _offset(geometry, "2", angle)
+        rows = int(round((x1 - x0) / step)) + 1
+        cols = int(round((y1 - y0) / step)) + 1
+        for i in range(rows):
+            x = x0 + i * step
+            for j in range(cols):
+                y = y0 + j * step
+                d1 = hypot(x + dx1 - vdd[0], y + dy1 - vdd[1])
+                if d1 > CAP_VDD_LIMIT_MM:
+                    continue
+                d2 = hypot(x + dx2 - gnd[0], y + dy2 - gnd[1])
+                score = d1 + d2
+                key = (round(score, 6), round(d1, 6), round(x, 4), round(y, 4), angle)
+                if best is not None and key >= best[0]:
+                    continue
+                if fits(_box(geometry, x, y, angle)):
+                    best = (key, x, y, angle)
+    return None if best is None else best[1:]
+
+
 def initial_layout(plan: DesignPlan, data: dict) -> list[dict]:
     models = footprint_models(plan, data)
     width, height = plan.spec.board.width_mm, plan.spec.board.height_mm
@@ -147,6 +190,25 @@ def initial_layout(plan: DesignPlan, data: dict) -> list[dict]:
         used.append(_box(geometry, x, y, angle))
 
     cx, cy = NANO_CENTER
+    module = (cx - NANO_ENVELOPE / 2, cy - NANO_WIDTH / 2, cx + NANO_ENVELOPE / 2, cy + NANO_WIDTH / 2)
+    usb = (module[0] - 12., cy - 5., module[0] + 4., cy + 5.)
+
+    def fits(box) -> bool:
+        """Free copper-side space: inside the board, clear of parts and the Nano/USB keep-out."""
+        if min(box[0], box[1], width - box[2], height - box[3]) < EDGE - TOL:
+            return False
+        if _gap(box, module) < GAP - TOL or _gap(box, usb) < GAP - TOL:
+            return False
+        return all(_gap(box, other) >= GAP - TOL for other in used)
+
+    def place_near(ref: str, x: float, y: float) -> None:
+        """Place at the nominal spot, or slide along Y until the keep-outs allow it."""
+        for shift in (0.0, -2.0, -4.0, 2.0, -6.0, -8.0, 4.0, -10.0):
+            if fits(_box(models[ref][1], x, y + shift, 0)):
+                place(ref, x, y + shift)
+                return
+        raise ValueError(f"板框 {width:g}×{height:g} mm 无法为 {ref} 找到合法位置")
+
     for index, ref in enumerate(("JH1", "JH2")):
         dx, dy = _offset(models[ref][1], "1")
         place(ref, cx - 7 * NANO_PITCH - dx, cy + (index - .5) * NANO_ROWS - dy)
@@ -179,8 +241,8 @@ def initial_layout(plan: DesignPlan, data: dict) -> list[dict]:
     muxes = [item.ref for item in plan.components if item.role.endswith("_mux")]
     nets = {(c.ref, c.pin): c.net for c in plan.connections}
     mux_pins = plan.meta["mux_pins"]
+    frames = []
     for index, mux in enumerate(muxes, 1):
-        cap = f"C{index}"
         mux_box = _box(models[mux][1], 0, 0, 0)
         mux_width = mux_box[2] - mux_box[0]
         if x + 3.9 + mux_width > right:
@@ -189,21 +251,43 @@ def initial_layout(plan: DesignPlan, data: dict) -> list[dict]:
         if u_x + mux_box[2] > right or u_y + mux_box[3] > ceiling - GAP + TOL:
             raise ValueError(f"板框过小：{width:g}×{height:g} mm，{mux} 功能区装不下")
         place(mux, u_x, u_y)
-        _, vdd_y = _offset(models[mux][1], mux_pins["supply"])
-        place(cap, x + 1.53, u_y + vdd_y)
+        frames.append((mux, index, u_x, u_y, x))
+        x = u_x + mux_box[2] + 1.05
+
+    # Decoupling parts go in after every multiplexer exists, so a capacitor can
+    # never claim the footprint the next chip needs. The sample resistor claims
+    # its row-scan spot first because it belongs to the analog input path.
+    first_mux, _, first_x, first_y, _ = frames[0]
+    place_near("R1", EDGE + 1.53, first_y - 2.5)
+
+    # Pull-up resistors keep their established place beside each mux; the
+    # decoupling capacitor search then works around them instead of the reverse.
+    for mux, index, u_x, u_y, left in frames:
+        _, vdd_dy = _offset(models[mux][1], mux_pins["supply"])
         if plan.spec.row_muxes > 1 or plan.spec.col_muxes > 1:
-            # Identify each INH resistor by its real schematic network.
             inh_net = nets[(mux, mux_pins["inhibit"])]
             resistors = [item.ref for item in plan.components
                          if item.role == "inhibit_pullup" and nets[(item.ref, "2")] == inh_net]
             for ref in resistors:
-                place(ref, x + 1.53, u_y + vdd_y - 2.6)
-        x = u_x + mux_box[2] + 1.05
+                place_near(ref, left + 1.53, u_y + vdd_dy - 2.6)
 
-    # Sample resistor remains within the first row-scan zone by its input.
-    first = next(pos for pos in positions if pos["ref"] == muxes[0])
-    u_x, u_y = first["x"] * MM_PER_MIL, first["y"] * MM_PER_MIL
-    place("R1", EDGE + 1.53, u_y - 2.5)
+    for mux, index, u_x, u_y, left in frames:
+        cap = f"C{index}"
+        vdd_dx, vdd_dy = _offset(models[mux][1], mux_pins["supply"])
+        vdd = (u_x + vdd_dx, u_y + vdd_dy)
+        mux_pads = {}
+        for pad in models[mux][1]["pads"]:
+            dx, dy = _offset(models[mux][1], pad["padNumber"])
+            mux_pads[pad["padNumber"]] = (u_x + dx, u_y + dy)
+        ground_pins = [pin for (ref, pin), net in nets.items() if ref == mux and net == "GND"]
+        gnd = min((mux_pads[pin] for pin in ground_pins if pin in mux_pads),
+                  key=lambda point: hypot(point[0] - vdd[0], point[1] - vdd[1]), default=vdd)
+        near = _cap_placement(models, cap, vdd, gnd, fits)
+        if near:
+            place(cap, *near)
+        else:
+            place(cap, left + 1.53, u_y + vdd_dy)
+
     issues, _, _ = layout_checks(plan, models, positions, readback=False)
     if issues:
         raise ValueError(f"板框 {width:g}×{height:g} mm 无法容纳初始布局：" + "；".join(issues))
@@ -286,6 +370,7 @@ def layout_checks(plan, models, positions, *, readback=True):
     decoupling = []
     supply = plan.meta["mux_pins"]["supply"]
     power = {(c.ref, c.pin) for c in plan.connections if c.net == "+5V"}
+    ground = {(c.ref, c.pin) for c in plan.connections if c.net == "GND"}
     muxes = [item.ref for item in plan.components if item.role.endswith("_mux")]
     for index, mux in enumerate(muxes, 1):
         cap = f"C{index}"
@@ -293,7 +378,16 @@ def layout_checks(plan, models, positions, *, readback=True):
             continue
         supply_pin = next(pin for pin in pads[cap] if (cap, pin) in power)
         distance = hypot(*(a - b for a, b in zip(pads[mux][supply], pads[cap][supply_pin], strict=True)))
-        decoupling.append({"mux": mux, "capacitor": cap, "supply_pad_distance_mm": round(distance, 3)})
+        gnd_pins = [pin for pin in pads[cap] if (cap, pin) in ground]
+        gnd_pin = gnd_pins[0] if gnd_pins else None
+        gnd_distance = min((hypot(*(a - b for a, b in zip(pads[mux][pin], pads[cap][gnd_pin], strict=True)))
+                            for pin in pads[mux] if (mux, pin) in ground), default=None)
+        entry = {"mux": mux, "capacitor": cap, "supply_pin": supply_pin,
+                 "supply_pad_distance_mm": round(distance, 3)}
+        if gnd_distance is not None:
+            entry.update(ground_pin=gnd_pin, ground_pad_distance_mm=round(gnd_distance, 3),
+                         loop_mm=round(distance + gnd_distance, 3))
+        decoupling.append(entry)
         if distance > 6.0:
             issues.append(f"{cap} 到 {mux}.{supply} 的距离超过 6 mm")
     return issues, nano, {"bounds_mm": boxes, "edge_min_mm": EDGE, "gap_min_mm": GAP,
@@ -365,17 +459,88 @@ def persisted_placement(source: Path, pcb_id: str, components: list[dict]) -> bo
 
 
 
-def editor_format_findings(value: dict, pcb_id: str) -> list[dict]:
-    """Isolate the 4.1.126-generated GUI metadata omissions from PCB data validation."""
-    expected = {("PREFERENCE", "PREFERENCE", "preferenceConfig")}
-    expected.update(("PRIMITIVE", json.dumps(["PRIMITIVE", name, 0], separators=(",", ":")), "display")
-                    for name in ("DRC", "PROHIBITEDREGION", "BOARDSHAPE", "PARTITION"))
-    errors = [issue for issue in value.get("problems", []) if issue.get("severity") == "error"]
-    if value.get("summary", {}).get("error") != len(expected) or len(errors) != len(expected):
-        return []
-    if any((issue.get("docType"), issue.get("docUuid"), issue.get("code")) !=
-           ("PCB", pcb_id, "SCHEMA_REQUIRED") for issue in errors):
-        return []
-    if {(issue.get("type"), issue.get("id"), issue.get("field")) for issue in errors} != expected:
-        return []
-    return errors
+def persisted_routing(source: Path, traces: int, vias: int) -> bool:
+    """Confirm the saved record stream really contains the routed copper."""
+    if traces <= 0:
+        return False
+    found = {"LINE": 0, "VIA": 0}
+    for line in source.read_text(encoding="utf-8-sig").splitlines():
+        header, separator, body = line.partition("||")
+        if not separator:
+            continue
+        try:
+            record = json.loads(header)
+        except json.JSONDecodeError:
+            continue
+        kind = record.get("type")
+        if kind in found and '"netName"' in body:
+            found[kind] += 1
+    return found["LINE"] >= traces and found["VIA"] >= vias
+
+
+EDITOR_REQUIRED_DEFAULTS = {
+    ("PREFERENCE", "PREFERENCE"): {"preferenceConfig": "user"},
+}
+
+
+def repair_editor_records(source: Path) -> list[dict]:
+    """Add required metadata the 4.1.126 writer omits from real project files.
+
+    The official ``format-types`` schema marks ``PREFERENCE.preferenceConfig``
+    and every ``PRIMITIVE`` record's ``display`` as required. The desktop
+    writer leaves them out for four view records (DRC / PROHIBITEDREGION /
+    BOARDSHAPE / PARTITION) and for the single PREFERENCE record, so a freshly
+    saved project fails strict validation even though its geometry is valid.
+    This function repairs the actual ``.epcb2`` records in place; it does not
+    relax the checker, and it only adds fields whose schema type is known.
+    """
+    text = source.read_text(encoding="utf-8-sig")
+    newline = "\r\n" if "\r\n" in text else "\n"
+    bom = source.read_bytes().startswith(b"\xef\xbb\xbf")
+    fixed = []
+    output = []
+    for line in text.splitlines(keepends=True):
+        payload = line.rstrip("\r\n")
+        header, separator, body = payload.partition("||")
+        if not separator or not body.endswith("|"):
+            output.append(line)
+            continue
+        try:
+            record = json.loads(header)
+            value = json.loads(body.removesuffix("|"))
+        except json.JSONDecodeError:
+            output.append(line)
+            continue
+        kind = record.get("type")
+        changed = None
+        if kind == "PREFERENCE":
+            for field, default in EDITOR_REQUIRED_DEFAULTS[("PREFERENCE", "PREFERENCE")].items():
+                if field not in value:
+                    value[field] = default
+                    changed = field
+        elif kind == "PRIMITIVE":
+            name = json.loads(record.get("id", "[]"))[1] if record.get("id", "").startswith("[") else ""
+            if name in ("DRC", "PROHIBITEDREGION", "BOARDSHAPE", "PARTITION") and "display" not in value:
+                value["display"] = True
+                changed = "display"
+        if changed is None:
+            output.append(line)
+            continue
+        body_text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        output.append(
+            json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "||" + body_text + "|" + newline
+        )
+        fixed.append({"type": kind, "id": record.get("id"), "field": changed})
+    if fixed:
+        text_out = "".join(output)
+        for attempt in range(40):
+            try:
+                source.write_text(text_out, encoding="utf-8-sig" if bom else "utf-8", newline="")
+                break
+            except PermissionError:
+                # The editor process can hold the handle for a few seconds after
+                # the session-close call returns. Never give up silently.
+                if attempt == 39:
+                    raise
+                sleep(0.5)
+    return fixed

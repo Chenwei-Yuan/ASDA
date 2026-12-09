@@ -150,7 +150,7 @@ def build_plan(spec: DesignSpec, config_dir: str | Path | None = None) -> Design
 
     connector_refs = [f"J{i + 1}" for i in range(spec.connector_count)]
     for ref in connector_refs:
-        add_component(ref, "array_connector", "header_1x8")
+        add_component(ref, "array_connector", spec.connector_part)
 
     for header_ref, header in host["headers"].items():
         add_component(header_ref, "host_header", header["part"])

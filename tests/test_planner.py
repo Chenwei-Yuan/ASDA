@@ -58,11 +58,21 @@ def test_bom_quantities(filename):
     spec = load_spec(SPECS / filename)
     plan = build_plan(spec)
     qty = {item["lcsc"]: item["quantity"] for item in plan.bom}
+    connector = "C2905417" if spec.array.connector == "header-1x8-female" else "C492407"
+    assert qty[connector] == spec.connector_count
     assert qty["C21379"] == spec.mux_count
-    assert qty["C492407"] == spec.connector_count
     assert qty["C2932676"] == 2
     assert qty["C30926"] == spec.mux_count
     assert qty["C25804"] == 1 + 2 * ((spec.row_muxes > 1) + (spec.col_muxes > 1))
+
+
+def test_8x8_uses_female_array_socket():
+    spec = load_spec(SPECS / "08x08_nano.yaml")
+    plan = build_plan(spec)
+    connectors = [item for item in plan.components if item.role == "array_connector"]
+    assert connectors and all(item.lcsc == "C2905417" for item in connectors)
+    assert all(item.footprint == "HDR-TH_8P-P2.54-V-F" for item in connectors)
+    assert all(item.mpn == "KH-2.54FH-1X8P-H8.5" for item in connectors)
 
 
 @pytest.mark.parametrize("filename", ["04x04_nano.yaml", "08x08_nano.yaml", "16x16_nano.yaml"])

@@ -6,20 +6,18 @@ __pycache__/
 .venv/
 venv/
 
-# 构建、暂存与 pytest 在仓库内的临时目录
+# 构建、暂存与 CLI 临时目录
 /build/
 /dist/
 /tmp/
-/tmp-*/
-/tmp*.build-temp/
-/pip-ephem-wheel-cache-*/
+/tmp*/
+/pip-*/
 /pytest-of-*/
-/arrayboard-cli-*/
-/arrayboard-eda-*/
-/arrayboard-reopen-*/
+/eda-cli-*/
+/arrayboard-*/
 *.log
 
-# 私有工程和本机证据保存在竞赛项目的 99_过程留档
+# 私有工程与本机证据只留在本地归档，不进入公开仓库
 /evidence/
 /99_过程留档/
 /private/
@@ -39,5 +37,10 @@ venv/
 .vscode/
 .idea/
 
-# 已提交的历史文字摘要继续保留，新增实机证据留在仓库外。
+# 操作系统垃圾
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# 已提交的历史文字摘要继续保留，新增实机证据留在仓库外
 /docs/evidence/*

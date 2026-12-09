@@ -1,93 +1,218 @@
-# 阵列板 Copilot
+# ASDA（Array Sensing Design Agent）
 
-面向柔性触觉阵列的读出板自动设计工具。V0.2.1 从 YAML 生成 Nano + CD4051 原理图及未布线 PCB。在嘉立创EDA专业版回读实际器件、焊盘和网络，并独立重开归档工程复验。
+> 阵列感知硬件研发智能体 · 嘉立创EDA「AI驱动硬件开发工具生态热身赛」参赛项目
+>
+> 统一参赛话题：#嘉立创EDA AI生态热身赛
 
-| 案例 | 规格 | CD4051 | 阵列接口 | 预期网络 / 连接 |
-|---|---|---:|---|---:|
-| T1 | [4×4](specs/04x04_nano.yaml) | 2 | 1 个 1×8 | 17 / 48 |
-| T2 | [8×8](specs/08x08_nano.yaml) | 2 | 2 个 1×8 | 25 / 64 |
-| T3 | [16×16](specs/16x16_nano.yaml) | 4 | 4 个 1×8 | 45 / 128 |
+ASDA 面向阵列感知采集板（电阻式触觉阵列、传感器矩阵等）的重复性工程设计：把阵列规模、宿主板、板框和接口约束，转换为可打开、可检查、可复现的嘉立创EDA专业版工程，并以网表、DRC、铜箔连通性和独立重开结果作为交付判据。
 
-## 运行
+当前仓库是 ASDA 的工程技术基线，版本 **V0.2.3**（原「阵列板 Copilot」）。已打通 Arduino Nano + CD4051 的 4×4、8×8、16×16 三个案例；模型自主决策、STM32 适配和多架构规划仍在研发中，尚未实现。
 
-项目脚本使用 Windows 上的 PowerShell 7（`pwsh.exe`）和项目独立的 CPython 3.12.x。嘉立创EDA专业版需要 4.1.126 或以上。本机验收使用 Python 3.12.14、PowerShell 7.7.0 和 EDA 4.1.126.e878aa07 半离线模式。Windows PowerShell 5.1 的输出编码及参数转交方式不同，项目脚本要求 PowerShell 7。
+## 1. 真实场景与工程痛点
 
-在正式仓库打开 PowerShell 7，初始化环境并启动 EDA 后执行：
+阵列感知板的规格变化很频繁：阵列从 4×4 改到 8×8、16×16，行/列复用器数量、地址脚、INH 扩展、接插件数量、板框和布局都要跟着重算。单块板批量不大，但改版次数多，人工在 EDA 里重复操作既慢又容易留下隐患。
+
+实际开发中主要有四类问题：
+
+- **改一个参数，牵连一串设计。** 阵列规模决定复用器数量与地址分配，接口性别决定装配方式，板框决定布局和禁布区，任何一项改错都要整轮返工。
+- **生成容易，验收难。** 脚本可以写出工程文件，但网表是否与规划一致、去耦是否真的靠近电源脚、走线是否单网单岛、保存后重开是否仍然一致，必须独立回读，不能只看"生成成功"。
+- **错误发现得太晚。** 公母头选反、封装焊盘映射错位、地址脚顺序接反，往往到打样或装配时才暴露。
+- **窄域约束必须说清楚。** 本届比赛限定两层 PCB。两层板在给定板框内布不通时，ASDA 应明确报告冲突，而不是输出一个看起来合格的结果。
+
+因此 ASDA 不追求"一次生成所有板"，而是把阵列采集这一窄域内的设计规则、执行工具和验收测试做深。
+
+## 2. 技术架构
+
+```text
+YAML 规格
+  → spec.py       校验阵列规模、宿主、板框、层数与接口
+  → planner.py    电气规划：复用器、地址、INH、分压、去耦、连接器
+  → config/       器件与宿主引脚：立创编号、MPN、封装、焊盘、Nano 排针
+  → lceda.py + js/  在 EDA 内创建原理图 / PCB / 布局 / 自动布线
+  → netlist.py / report.py  网表比对、BOM 双源核对、DRC 汇总
+  → archive.py    归档工程与证据，独立会话重开复验
+```
+
+| 模块 | 职责 |
+|---|---|
+| `src/arrayboard/spec.py` | 规格校验与默认值，拒绝超出当前支持范围的输入 |
+| `src/arrayboard/planner.py` | 行列扫描拓扑、地址与使能分配、分压与去耦、连接器规划 |
+| `src/arrayboard/agent.py` | 自然语言 → 受限规格 YAML；默认规则解析，可选 LLM 接口，仅做规格解析 |
+| `src/arrayboard/lceda.py` | EDA CLI 会话、工程创建、器件检索、原理图与 PCB 执行、回读 |
+| `src/arrayboard/pcb.py` | PCB 关联、布局、板框与 Nano 机械约束、焊盘与网络核对 |
+| `src/arrayboard/route.py` | 布线分类、优先级、重试阶梯与铜箔几何连通性判定 |
+| `src/arrayboard/netlist.py` | 目标网表与真实 Protel2 网表逐网络比对 |
+| `src/arrayboard/archive.py` | 工程归档、格式校验、落盘与重开证据 |
+| `src/arrayboard/mock.py` | 无 EDA 的离线后端，用于规划与回归测试 |
+| `src/arrayboard/js/` | 在 EDA 内执行的脚本：创建、放置、接线、PCB、布线、重开 |
+
+详细模块边界与设计决策见 [docs/architecture.md](docs/architecture.md)。
+
+## 3. 研发路线与边界
+
+四项研发原则：
+
+1. **窄域做深，而非广域做浅。** 只做阵列感知采集板，先把行列表扫、复用扩展、模拟读出这条链路吃透。
+2. **真实可用，而非演示好看。** 以真实 EDA 回读、网表差异、DRC、铜箔连通性和独立重开作为判据。
+3. **自主决策，而非模板拼接。** 目标是让 Agent 根据约束选择拓扑、器件和布局策略，而不是套固定模板。
+4. **工程闭环，而非生成即结束。** 生成之后必须验证、归档、可复现；失败要给出诊断，不静默通过。
+
+执行顺序按阶段推进：真实硬件验证 → 工程闭环 → 经验抽象为规则与测试 → Agent 实现 → 竞赛验收。当前处于"真实硬件与工程闭环"阶段，Agent 的自主决策尚未实现。
+
+**范围边界：** 本届只做两层 PCB；只支持 Arduino Nano 宿主与 CD4051 扫描架构；四层、六层板教程仅作工具学习参考，不纳入本届开发范围。两层板无法满足约束时，报告冲突，不强行给出合格结论。
+
+## 4. 当前已经实现
+
+截至 2026-12-09，以下能力已在真实环境中跑通：
+
+- **规格驱动的电气规划。** 从 YAML 生成 4×4、8×8、16×16 三种阵列的复用器数量、地址/使能分配、分压电阻、去耦电容和连接器方案。
+- **真实 EDA 原理图生成。** 通过嘉立创EDA专业版 CLI 创建独立工程、按立创编号检索器件、放置符号、按真实引脚坐标接线、标记 NC，导出 Protel2 网表和 DRC。
+- **真实 PCB 生成与布局。** 建立 Board 关联、导入器件与网络、按板框和 Nano 机械约束计算初始布局，核对焊盘、网络、板框闭合与铜层数。
+- **自动布线调用与独立验收。** 调用编辑器官方自动布线引擎，按 `PWR / GND / ADC / ADDR / ELECTRODE` 分类给定优先级和层方向，失败时按阶梯重试；布线后按真实焊盘形状和线宽重建铜箔，检查逐网单岛、跨网接触和游离铜。
+- **工程闭环验收。** 网表逐网络差异、BOM 双源核对、原理图/PCB DRC、磁盘落盘记录数核对、独立会话重开比对，全部有结构化输出。
+- **离线回归测试。** 不依赖 EDA 的 60 项测试可通过 `scripts/test.ps1 -Offline` 运行。
+- **自然语言入口（受限）。** 规则解析可把"8×8、板框 50×35"转成规格 YAML；可选 `--llm` 调用 OpenAI 兼容接口，仅用于规格解析，不参与拓扑与布局决策。
+
+V0.2.2 实测（2026-12-08，EDA 4.1.126 半离线模式）：4×4 为 214 走线 / 21 过孔，8×8 为 260 / 34，16×16 为 635 / 125；三案飞线均为 0，PCB DRC 均为 0 违规，全部网络单岛连通，独立重开一致。V0.2.3 对 8×8 做制造前整改后为 271 走线 / 36 过孔，25 个网络全部单岛，独立重开 `matches_original=true`。
+
+以上是软件与 EDA 工程层面的结果，**不代表实物已打样、电气性能已达标或具备量产能力**。
+
+## 5. 尚未实现
+
+- **模型自主决策。** 当前拓扑、器件和布局由确定性规划器与规则生成；LLM 只做规格解析，不做方案比较、约束取舍和失败改版。
+- **STM32 及其他宿主适配。** 代码与配置目前只支持 Arduino Nano；ESP32、STM32、CD4067 等会在解析阶段被明确拒绝。
+- **多架构自动选型。** 分压、单路 TIA、多通道模拟前端等读出方案尚未纳入自动规划。
+- **自研布局布线算法。** 布局是规则计算，布线调用编辑器自带引擎；没有自研的布局优化器或布线器。
+- **实物验证与量产签核。** 没有打样、装配、采样精度、串扰、速率、温漂和成本数据；DFM 与量产放行仍需人工审核。
+- **固件与上位机。** 扫描时序只作为设计约束写在文档里，仓库不包含正式固件和采集软件。
+- **四层/六层板。** 不在本届范围内。
+
+## 6. 安装与运行
+
+### 环境
+
+- Windows + PowerShell 7（`pwsh.exe`）
+- CPython 3.12.x（实测 3.12.14）
+- 嘉立创EDA专业版 4.1.126 或以上（仅真实 EDA 链路需要）
+- 依赖锁定在 [requirements.txt](requirements.txt)，核心依赖为 PyYAML，测试使用 pytest
+
+### 初始化
 
 ```powershell
+git clone https://github.com/Chenwei-Yuan/ASDA.git
+cd ASDA
 .\scripts\setup.ps1
-$env:LCEDA_CLI = 'D:/lceda-pro/lceda-pro.exe'
-.\scripts\doctor.ps1
-.\scripts\lceda.ps1 -Arguments @('run-all','--backend','lceda','--headless','--pcb')
-.\scripts\test.ps1 -Arguments @('-q')
 ```
 
-使用 [requirements.txt](requirements.txt) 中锁定的依赖版本。初始化脚本优先通过现有 `uv` 安装依赖，也支持虚拟环境内的 pip。Python 3.12 可由 `uv`、Windows Launcher 或 PATH 查找。查找失败时使用 `.\scripts\setup.ps1 -Python 'C:/实际路径/python.exe'`。默认使用 `.venv`。另建环境可传 `-Venv`，随后给 `doctor.ps1`、`test.ps1` 或 `lceda.ps1` 传对应的 `-Python`。若 CLI 不在 PATH，填写实际的 `LCEDA_CLI` 或传 `-Cli`。
+`setup.ps1` 优先使用 `uv` 创建 `.venv` 并安装依赖，也支持虚拟环境内的 pip。Python 不在 PATH 时，可传 `-Python 'C:/实际路径/python.exe'`。
 
-若 `pwsh` 不在 PATH，可从 CMD 使用 PowerShell 7 可执行文件的完整路径。标准安装示例如下：
-
-```bat
-"C:\Program Files\PowerShell\7\pwsh.exe" -NoProfile -File "scripts\setup.ps1" -Python "C:\实际安装目录\python.exe"
-"C:\Program Files\PowerShell\7\pwsh.exe" -NoProfile -File "scripts\doctor.ps1" -Cli "D:\lceda-pro\lceda-pro.exe"
-```
-
-非标准安装使用本机 PowerShell 7 位置。包含空格、中文和 `#` 的仓库、虚拟环境与 EDA 输出路径已实测。
-
-单案生成使用 `@('run','specs/04x04_nano.yaml','--backend','lceda','--headless','--pcb')`。`--out` 可指定归档根目录，`--pcb` 会在保存后启动新的 CLI 会话复验。沿用原理图入口时使用 `--reopen`。
-
-### 独立重开归档
+### 离线测试（不需要 EDA）
 
 ```powershell
-.\scripts\lceda.ps1 -Arguments @('reopen','specs/08x08_nano.yaml','D:/某次案例/project/某次案例.eprj3','--pcb')
 .\scripts\test.ps1 -Offline -Arguments @('-q')
 ```
 
-`reopen` 使用同批次的 `project_format.json` 定位生成图页。单独分发工程时，可传 `--page 'sch/Schematic1/P1.esch2'` 指明工程内图页。每次使用新 EDA 会话，核查活动工程和图页后导出真实网表和 DRC。诊断保存在独立输出目录。使用 `--pcb` 时，还从 EPRJ3 清单匹配同一 Board 下唯一的 PCB，实际回读焊盘、板框、铜层、布局及 PCB DRC。
-
-只做规划或 Mock 回归可使用项目解释器：
+当前基线为 **60 passed**。只做规划或 Mock 回归也可以直接使用项目解释器：
 
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 -m arrayboard plan specs/16x16_nano.yaml
 .\.venv\Scripts\python.exe -X utf8 -m arrayboard run-all --backend mock
 ```
 
-## PCB 机械规格
+### 真实 EDA 链路
 
-| 案例 | 板框 | 初始布局 |
-|---|---|---|
-| 4×4 | 45×30 mm，2 层 | 1 个电极接口沿上边 |
-| 8×8 | 50×35 mm，2 层 | 2 个电极接口沿上边 |
-| 16×16 | 65×45 mm，2 层 | 2 个电极接口沿上边，2 个沿右边 |
+先启动嘉立创EDA专业版，确认 CLI 可用：
 
-Nano 按 A000005 经典版的两排 15 针、2.54 mm 针距和 15.24 mm 排距建模。采用 45×18 mm 模块占用区。PCB 从顶面看，JH1 模拟排在下、JH2 数字排在上，两排 1 脚靠左侧 Mini-B USB。选用兼容板时需逐项核对排针、模块外廓和 USB 出线。初始布局和 DRC 结果供布线开发使用，实物装配与制造另行验收。 [Arduino Nano 机械图](https://docs.arduino.cc/resources/datasheets/A000005-datasheet.pdf) [官方引脚图](https://docs.arduino.cc/resources/pinouts/A000005-full-pinout.pdf)
+```powershell
+$env:LCEDA_CLI = 'D:/lceda-pro/lceda-pro.exe'
+.\scripts\doctor.ps1
+```
 
-## 电气约定
+生成 8×8 原理图 + PCB，自动布线并独立重开复验：
 
-- Nano V3 使用 5 V 供电。列 COM 提供激励，行 COM 接 ADC，ADC 以 10 kΩ 下拉，与选中交叉点形成分压。
-- 行地址 D2/D3/D4，列地址 D5/D6/D7，分别按 A/B/C 从低位到高位。每颗 CD4051 接一颗 100 nF 去耦，VSS 与 VEE 均接 GND。
-- 单组时 INH 固定为低。扩展时每颗 INH 独立接 Nano，10 kΩ 上拉，复位时默认抑制。行组 0/1 分别使用 D10/D8，列组 0/1 分别使用 D11/D9。
-- 扫描固件先把扩展组的 INH 全置高，写行列地址，再把所选组 INH 拉低，等待模拟信号稳定后采样。每个轴只允许一组导通。详细时序和边界见[架构文档](docs/architecture.md)。
+```powershell
+.\scripts\lceda.ps1 -Arguments @('run','specs/08x08_nano.yaml','--backend','lceda','--pcb','--route','--reopen','--headless')
+```
 
-## 输出
+三案全跑：
 
-真实案例默认在 `build/lceda/` 下创建独立的带时间戳和随机后缀的目录。可通过 `--out` 指定证据保存根目录。EDA 在自己的工程库创建工作副本，程序关闭本次会话后归档一份 EPRJ3 文件夹工程。重新打开工程后，在图页树展开生成原理图并打开 P1。生成页路径记录在 project_format.json。
+```powershell
+.\scripts\lceda.ps1 -Arguments @('run-all','--backend','lceda','--headless','--pcb')
+```
 
-| 产物 | 内容 |
+完整参数与输出说明见 [ACCEPTANCE.md](ACCEPTANCE.md)。真实案例默认输出到 `build/lceda/`，每次运行创建独立的时间戳目录。
+
+## 7. 三个 Nano 测试案例与预期结果
+
+| 案例 | 规格 | CD4051 | 阵列接口 | 网络 / 连接 | 预期验收结果 |
+|---|---|---:|---|---:|---|
+| T1 | [4×4](specs/04x04_nano.yaml) | 2 | 1 个 1×8 公针 | 17 / 48 | 网表零差异、原理图 DRC 0、PCB DRC 0、飞线 0、全部网络单岛、重开一致 |
+| T2 | [8×8](specs/08x08_nano.yaml) | 2 | 2 个 1×8 母座 | 25 / 64 | 同上；V0.2.3 额外要求工程格式 0 error、制造元数据齐全 |
+| T3 | [16×16](specs/16x16_nano.yaml) | 4 | 4 个 1×8 公针 | 45 / 128 | 网表零差异、原理图 DRC 0、PCB DRC 0、飞线 0、全部网络单岛、重开一致 |
+
+实测布线结果：
+
+| 案例 | 走线 / 过孔 | 飞线 | PCB DRC | 单岛网络 | 独立重开 |
+|---|---:|---:|---:|---|---|
+| 4×4（V0.2.2） | 214 / 21 | 0 | 0 违规 | 17 / 17 | 一致 |
+| 8×8（V0.2.3） | 271 / 36 | 0 | 0 违规 | 25 / 25 | `matches_original=true` |
+| 16×16（V0.2.2） | 635 / 125 | 0 | 0 违规 | 45 / 45 | 一致 |
+
+PCB 机械规格：4×4 为 45×30 mm，8×8 为 50×35 mm，16×16 为 65×45 mm，均为两层板。Nano 按 A000005 经典版两排 15 针、2.54 mm 针距、15.24 mm 排距建模，模块占用区 45×18 mm。初始布局和 DRC 结果用于布线开发，实物装配与制造另行验收。[Arduino Nano 机械图](https://docs.arduino.cc/resources/datasheets/A000005-datasheet.pdf) [官方引脚图](https://docs.arduino.cc/resources/pinouts/A000005-full-pinout.pdf)
+
+## 8. 后续多架构 Agent 研发计划
+
+1. **完成真实采集硬件验证。** 在面包板和首板上核对供电、参考电压、模拟前端、开关通道、ADC 与阵列扫描，保留原始读数、固件版本和异常记录。
+2. **把工程经验沉淀为规则与测试。** 每条拓扑选择、器件约束、引脚映射和错误修复都要有数据手册、计算或实验依据，并注明适用范围。
+3. **接入模型决策。** 让 Agent 解析需求、提出候选架构、校验约束、调用真实 EDA、回读检查，并按失败原因改版；决策依据与失败处理要留日志。
+4. **扩展宿主与读出架构。** 在 Nano + CD4051 之外，评估 STM32、多路复用扩展、单路 TIA 和多通道模拟前端；同一阵列尺寸下改变约束，检验架构决策是否真的不同。
+5. **统一验收与多模型对比。** 至少三个可复现案例，统一版本、统一样例，比较不同模型的规划质量与工程闭环能力，公开限制说明。
+
+以上均为计划，不代表已实现。
+
+## 9. 赛事信息
+
+| 项 | 内容 |
 |---|---|
-| `project/*.eprj3`、`project/sch/`、`schematic.png` | 可打开的工程、原理图源文件和 EDA 渲染图 |
-| `input.yaml`、`plan.json` | 原始 YAML 和电气规划 |
-| `expected.net`、`netlist.net`、`netlist_diff.json` | 目标网表、真实 Protel2 网表及连接差异 |
-| `BOM.csv`、`eda_BOM.csv`、`bom_check.json` | 规划 BOM、EDA 原始 BOM 导出及双源物料核对 |
-| `pinmap.csv`、`host_pins.csv` | 电极和 Nano 排针的逐脚映射 |
-| `schematic_drc.json`、`project_format.json` | 原始原理图 DRC 和源文件格式校验明细 |
-| `project/pcb/*.epcb2`、`pcb.png` | 归档 PCB 源文件与真实 EDA 画布截图 |
-| `pcb_sync.json`、`pcb_parts.json`、`pcb_pad_map.json`、`pcb_net_diff.json` | 实际同步数据、封装、焊盘与网络差异 |
-| `pcb_outline.json`、`pcb_nano.json`、`pcb_layout.json` | 实际板框闭合、铜层、Nano 机械组与布局核对 |
-| `pcb_drc.json`、`pcb_persist.json`、`reopen/` | 原始 PCB DRC、磁盘落盘核对和独立复验证据 |
-| `acceptance_report.md`、`execution.json`、`environment.json` | 结论、运行时间、CLI 步骤及环境信息 |
+| 赛事 | 嘉立创EDA「AI驱动硬件开发工具生态热身赛」 |
+| 赛道 | AI Agent |
+| 官方方向 | #8 窄域量产级板卡端到端自动设计 Agent |
+| 报名名称 | ASDA——阵列感知硬件研发智能体 |
+| 项目周期 | 2026-12-03 — 2027-02-12 |
+| 作品提交截止 | 2027-02-12 |
+| 统一参赛话题 | #嘉立创EDA AI生态热身赛 |
+| 赛事页 | https://oshwhub.com/activities/ai-hardware-tool-ecosystem |
 
-生成失败返回非零状态，已取得的输入、工程和 CLI 证据会保留。验收范围及当前结果见 [ACCEPTANCE.md](ACCEPTANCE.md)。PCB 的 `Common / No Connection` 仅在对应焊盘归属真实飞线网络时计作预期未布线提示。默认 DRC 规则保持启用。严格格式报告原样保留，4.1.126 写出的特定显示元数据缺项见 [ACCEPTANCE.md](ACCEPTANCE.md)。
+## 10. 目录结构
 
-## License
+```text
+ASDA/
+├── README.md
+├── ACCEPTANCE.md          # 目标验收表与历史验收结果
+├── CHANGELOG.md           # 版本更新记录
+├── LICENSE                # MIT
+├── AGENTS.md              # 仓库内 AI 协作约定
+├── pyproject.toml
+├── requirements.txt
+├── config/                # 器件库与宿主引脚映射（非敏感）
+├── docs/                  # 架构文档与历史文字证据
+├── scripts/               # 环境、诊断、执行与测试脚本
+├── specs/                 # 4×4 / 8×8 / 16×16 输入规格
+├── src/arrayboard/        # 核心 Python 包
+│   └── js/                # 在 EDA 内执行的脚本
+└── tests/                 # 单元与真实 EDA 测试
+```
 
-[MIT](LICENSE)
+## 11. 本仓库不包含
+
+- 报名回执、个人身份信息与联系方式；
+- 科研项目的私有设计文件、实验数据与采购记录；
+- 本机 EDA 工程归档、截图与运行日志（保存在本地 `99_过程留档/`，不随仓库发布）；
+- 虚拟环境、缓存和构建产物；
+- 未获得公开授权的第三方材料。
+
+## 12. 许可证与结果边界
+
+代码采用 [MIT License](LICENSE)。
+
+仓库中的 DRC 0 违规、飞线 0、单岛连通和重开一致，都是**软件与 EDA 工程层面的验收结果**，不是实物性能或量产能力证明。采样精度、串扰、速率、温漂、成本、可制造性与长期可靠性均需实测和人工审核。ASDA 的目标是窄域量产级自动设计；当前版本尚未达到该目标。

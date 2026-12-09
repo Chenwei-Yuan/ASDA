@@ -1,4 +1,4 @@
-# AGENTS.md｜阵列板 Copilot
+# AGENTS.md｜ASDA（Array Sensing Design Agent）
 
 ## 先读
 
@@ -30,4 +30,4 @@
 - `config/`：器件库与宿主映射。
 - `specs/`：三个必测案例。
 - `tests/`：单元及实机测试。`scripts/test.ps1` 默认要求真实 EDA，`-Offline` 显式只跑离线测试。
-- `docs/evidence/`：证据；`../99_过程留档/`：按周归档。
+- `docs/evidence/`：可公开的文字证据；`../99_过程留档/`：本地私有归档，不随仓库发布。

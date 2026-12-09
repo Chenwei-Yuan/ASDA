@@ -19,7 +19,7 @@ from time import perf_counter, sleep
 from typing import Any
 from uuid import uuid4
 
-from . import pcb
+from . import pcb, route
 from .archive import archive_target
 from .backend import RunResult, finalize_run
 from .netlist import parse_protel2, parse_protel2_parts, render_protel2, verify_netlist
@@ -64,12 +64,14 @@ class LcedaBackend:
     def __init__(
         self, cli: str | None = None, *, root: str | Path | None = None,
         headless: bool = False, keep_session: bool = False, with_pcb: bool = False,
+        with_route: bool = False,
     ):
         self.cli = cli or os.getenv("LCEDA_CLI") or self._find_cli()
         self.root = root
         self.headless = headless
         self.keep_session = keep_session
         self.with_pcb = with_pcb
+        self.with_route = with_route
 
     @staticmethod
     def _find_cli() -> str | None:
@@ -251,18 +253,61 @@ class LcedaBackend:
         generated_page = page_path.relative_to(project).as_posix()
         invalid = {file for file, value in checks.items()
                    if value.get("ok") is not True or value.get("summary", {}).get("error") != 0}
-        pcb_source = target.get("pcbSource")
-        compatibility = []
-        if pcb_source in invalid:
-            compatibility = pcb.editor_format_findings(checks[pcb_source], target["pcbId"])
-            if compatibility:
-                invalid.remove(pcb_source)
         return {
-            "ok": not invalid, "strict_ok": not invalid and not compatibility,
-            "pcb_editor_metadata_findings": compatibility, "generated_pcb": pcb_source,
+            "ok": not invalid, "strict_ok": not invalid, "generated_pcb": target.get("pcbSource"),
             "manifest": manifest.name, "generated_page": generated_page, "checks": checks,
             "explanations": FORMAT_EXPLANATIONS,
         }
+
+    def _pcb_route(self, session, temp, plan, target, directory, artifacts, log):
+        """Route the synced PCB, then prove the copper electrically and re-save it."""
+        routing = route.routing_plan(plan)
+        attempts = route.route_attempts(plan, routing)
+        artifacts["route_plan"] = str(write_json(directory / "route_plan.json", {
+            "classes": routing["classes"], "copperLayers": routing["copperLayers"],
+            "attempts": [{"label": item["label"], "engine": item["engine"]} for item in attempts],
+        }))
+        data = self._invoke(session, temp, "route", {
+            "phase": "route", "target": target, "attempts": attempts,
+        }, log, timeout=1500, externalized={"png": "pcb_routed.png"})
+        png = data.pop("png", None)
+        if isinstance(png, dict) and png.get("artifact"):
+            data["png"] = png["artifact"]
+        errors = [f"PCB 布线 {data['stage']}：{error}" for error in data["errors"]]
+        if png:
+            image_path = directory / "pcb_routed.png"
+            try:
+                image = base64.b64decode(png, validate=True)
+                if not image.startswith(b"\x89PNG\r\n\x1a\n"):
+                    raise ValueError("缺少 PNG 文件头")
+                image_path.write_bytes(image)
+                artifacts["pcb_routed_png"] = str(image_path)
+            except (binascii.Error, ValueError, TypeError) as exc:
+                errors.append(f"布线后渲染图写入失败：{exc}")
+
+        copper_layers = [layer["id"] for layer in data.get("copper", [])]
+        verdict = route.evaluate(plan, data, copper_layers, data.get("attempts", []))
+        artifacts["pcb_route_attempts"] = str(write_json(directory / "pcb_route_attempts.json", {
+            "rules": data.get("rules"), "before": data.get("before"), "attempts": data.get("attempts", []),
+        }))
+        artifacts["pcb_route_copper"] = str(write_json(directory / "pcb_route_copper.json", {
+            "components": data.get("components", []), "lines": data.get("lines", []),
+            "vias": data.get("vias", []), "ratlines": data.get("ratlines", []),
+        }))
+        artifacts["pcb_route_connectivity"] = str(write_json(
+            directory / "pcb_route_connectivity.json", verdict["connectivity"]))
+        artifacts["pcb_route_drc"] = str(write_json(directory / "pcb_route_drc.json", {
+            "ok": verdict["drc"]["ok"], "state": verdict["drc"]["state"],
+            "total": verdict["drc"]["total"], "unexplained": verdict["drc"]["unexplained"],
+            "expected_unrouted": verdict["drc"]["expected_unrouted"],
+            "raw": verdict["drc"]["raw"],
+        }))
+        artifacts["pcb_route_verdict"] = str(write_json(directory / "pcb_route_verdict.json", {
+            key: value for key, value in verdict.items() if key != "drc"
+        }))
+        if not verdict["ok"]:
+            errors.extend(f"自动布线：{reason}" for reason in verdict["reasons"])
+        return errors, data
 
     def _pcb_generate(self, session, temp, project, name, plan, target, directory, artifacts, log):
         if plan.spec.board.width_mm < pcb.NANO_ENVELOPE:
@@ -280,6 +325,8 @@ class LcedaBackend:
             **request, "phase": "layout", "positions": positions,
         }, log, timeout=120, externalized={"png": "pcb.png"})
         layout["geometries"] = synced["geometries"]
+        if layout.get("identity", {}).get("boardId"):
+            target["boardId"] = layout["identity"]["boardId"]
         errors = self._pcb_reports(plan, layout, directory, artifacts)
         if layout.get("saved") is True:
             link_on_disk = self._wait_pcb_source(project / (name + ".eprj3"), target, layout)
@@ -289,21 +336,37 @@ class LcedaBackend:
             else:
                 target["pcbSource"] = link_on_disk["pcbSource"]
                 target["pcbId"] = link_on_disk["pcbId"]
+        if self.with_route and not errors:
+            route_errors, routed = self._pcb_route(session, temp, plan, target, directory, artifacts, log)
+            errors.extend(route_errors)
+            if routed.get("stage") != "complete" or not routed.get("identity"):
+                errors.append("布线阶段未完成，跳过落盘核对")
+                return errors
+            counts = {"traces": len(routed.get("lines", [])), "vias": len(routed.get("vias", []))}
+            persisted = self._wait_pcb_source(project / (name + ".eprj3"), target, routed, routing=counts)
+            artifacts["pcb_route_persist"] = str(write_json(directory / "pcb_route_persist.json", persisted))
+            if not persisted["ok"]:
+                errors.append("布线落盘核对失败，详见 pcb_route_persist.json")
         return errors
 
     @staticmethod
-    def _wait_pcb_source(manifest, target, layout):
+    def _wait_pcb_source(manifest, target, layout, routing: dict | None = None):
         deadline = perf_counter() + 12
         report = {"ok": False}
         while perf_counter() < deadline:
             try:
                 link = pcb.archive_pcb(manifest, target["schematicId"])
                 source = manifest.parent / link["pcbSource"]
-                if any(link[key] != layout["identity"][key] for key in ("boardId", "pcbId", "pcbName")):
+                identity = layout.get("identity") or {}
+                compared = [key for key in ("boardId", "pcbId", "pcbName") if key in identity]
+                if any(link[key] != identity[key] for key in compared):
                     raise ValueError("PCB 清单和编辑器的 Board 归属不一致")
                 if not pcb.persisted_placement(source, link["pcbId"], layout.get("components", [])):
                     raise ValueError("磁盘源文件尚未反映编辑器内器件位置")
-                return {"ok": True, **link, "bytes": source.stat().st_size}
+                if routing and not pcb.persisted_routing(source, routing["traces"], routing["vias"]):
+                    raise ValueError("磁盘源文件尚未反映实际走线与过孔")
+                return {"ok": True, **link, "bytes": source.stat().st_size,
+                        **({"routing": routing} if routing else {})}
             except (ValueError, OSError) as exc:
                 report["error"] = str(exc)
                 sleep(0.25)
@@ -387,7 +450,7 @@ class LcedaBackend:
             session = opened.get("sessionId")
             if not session:
                 raise LcedaError("open 未返回会话 ID")
-            with TemporaryDirectory(prefix="arrayboard-eda-") as temp_dir:
+            with TemporaryDirectory(prefix="arrayboard-eda-", ignore_cleanup_errors=True) as temp_dir:
                 temp = Path(temp_dir)
                 created = self._invoke(session, temp, "create", {
                     "name": name, "description": plan.spec.title + "\n" + plan.spec.description,
@@ -441,7 +504,6 @@ class LcedaBackend:
                         errors.extend(self._pcb_generate(
                             session, temp, project, name, plan, target, directory, artifacts, log,
                         ))
-                format_report = self._format_checks(project, name, target, log)
         except (OSError, LcedaError, KeyError, ValueError) as exc:
             errors.append(str(exc))
         finally:
@@ -451,22 +513,39 @@ class LcedaBackend:
                 except LcedaError as exc:
                     errors.append(str(exc))
             if project is not None:
+                # The editor keeps a handle on the live project after the session
+                # closes. Repair and validate the archived snapshot instead: it is
+                # the artifact we deliver, and a later editor save can never
+                # overwrite the fix.
+                snapshot = directory / "project"
                 try:
-                    snapshot = directory / "project"
                     shutil.copytree(project, snapshot)
                     artifacts["project"] = str(snapshot / (name + ".eprj3"))
                     if target and target.get("pcbSource"):
                         artifacts["pcb"] = str(snapshot / target["pcbSource"])
-                    if format_report.get("generated_page"):
-                        artifacts["schematic"] = str(snapshot / format_report["generated_page"])
                 except OSError as exc:
                     errors.append(f"工程归档失败：{exc}")
+                    snapshot = None
+                if snapshot is not None:
+                    try:
+                        pcb_source = (target or {}).get("pcbSource")
+                        if pcb_source:
+                            fixed = pcb.repair_editor_records(snapshot / pcb_source)
+                            if fixed:
+                                log.append({"step": "format repair", "file": pcb_source, "fixed": fixed})
+                        format_report = self._format_checks(snapshot, name, target, log)
+                    except (OSError, LcedaError, KeyError, ValueError) as exc:
+                        errors.append("工程格式检查：" + str(exc))
+                        format_report = {"ok": False, "status": "error", "error": str(exc)}
+                    if format_report.get("generated_page"):
+                        artifacts["schematic"] = str(snapshot / format_report["generated_page"])
 
         return self._finish(plan, directory, artifacts, netlist, drc, format_report, errors, notes, log, start)
 
     def reopen(
         self, plan: DesignPlan, manifest: Path, *,
         output_root: str | Path | None = None, page_source: str | None = None,
+        expected_routing: dict | None = None,
     ) -> RunResult:
         """Open an archived project in a new session and verify fresh EDA output."""
         start = perf_counter()
@@ -506,7 +585,7 @@ class LcedaBackend:
             session = session_id
             if not opened.get("path") or os.path.normcase(str(Path(opened["path"]).resolve())) != path_key:
                 raise LcedaError("EDA 会话路径与目标归档不一致")
-            with TemporaryDirectory(prefix="arrayboard-reopen-") as temp:
+            with TemporaryDirectory(prefix="arrayboard-reopen-", ignore_cleanup_errors=True) as temp:
                 checkpoint = self._invoke(
                     session, Path(temp), "reopen", request, log, timeout=60,
                     externalized={"netlist": "netlist.net"},
@@ -522,6 +601,23 @@ class LcedaBackend:
                         "checkpoint": {k: v for k, v in checkpoint.items() if k not in {"netlist", "drc"}},
                         "identity": readback.get("identity"), "errors": errors,
                     }))
+                    if readback.get("lines"):
+                        copper = [layer["id"] for layer in readback.get("copper", [])]
+                        verdict = route.evaluate(plan, readback, copper, [])
+                        counts = {"traces": len(readback["lines"]), "vias": len(readback.get("vias", [])),
+                                  "ratlines": len(readback.get("ratlines", []))}
+                        same = True
+                        if expected_routing:
+                            same = all(counts.get(key) == expected_routing.get(key)
+                                       for key in ("traces", "vias") if key in expected_routing)
+                        verdict["counts"] = counts
+                        verdict["matches_original"] = same
+                        artifacts["pcb_reopen_routing"] = str(write_json(
+                            directory / "pcb_reopen_routing.json", verdict))
+                        if not verdict["ok"]:
+                            errors.extend(f"重开布线：{reason}" for reason in verdict["reasons"])
+                        if not same:
+                            errors.append(f"重开后的走线/过孔数量与布线后不一致：{counts} != {expected_routing}")
             if isinstance(checkpoint.get("netlist"), str):
                 netlist = checkpoint["netlist"]
             drc = checkpoint.get("drc")
@@ -619,15 +715,15 @@ class LcedaBackend:
                 code = problem["code"]
                 explanation = FORMAT_EXPLANATIONS.get(code, problem.get("hint") or "")
                 notes.append(f"格式 {file} {problem['severity']} {code} · {problem['message']}。{explanation}")
-        if format_report.get("pcb_editor_metadata_findings"):
-            notes.append("严格 PCB 格式检查报告了 EDA 写出的 5 条显示元数据缺项。板级数据核对和独立重开另行执行。")
+        repairs = [step for step in log if step.get("step") == "format repair"]
+        for step in repairs:
+            notes.append(f"格式修复：{step['file']} 补齐 " + "、".join(
+                f"{item['field']}" for item in step["fixed"]) + "。")
         if self.with_pcb and (directory / "pcb_drc.json").is_file():
             pcb_rule = json.loads((directory / "pcb_drc.json").read_text(encoding="utf-8"))
             notes.append(f"PCB DRC 未布线提示 {pcb_rule['expected_unrouted']} 条，"
                          f"未解释违规 {len(pcb_rule['unexplained'])} 条。")
         format_status = "PASS" if format_report["ok"] else "FAIL"
-        if format_report.get("pcb_editor_metadata_findings"):
-            format_status = "严格校验有显示元数据缺项" if format_report["ok"] else "FAIL"
         notes += [f"工程格式：{format_status}", f"运行时间：{elapsed:.3f} s", *errors]
         violations = []
         for issue in drc if valid_drc else []:
@@ -640,3 +736,4 @@ class LcedaBackend:
             drc_violations=violations, log=log, notes=notes, run_errors=errors,
             artifacts=artifacts, netlist_errors=net_errors,
         )
+

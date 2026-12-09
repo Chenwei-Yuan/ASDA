@@ -24,6 +24,7 @@ async function readComponents(withGeometry) {
                 id: pad.getState_PrimitiveId(), parent: pad.getState_ParentComponentPrimitiveId(),
                 pin: pad.getState_PadNumber(), net: pad.getState_Net(), x: pad.getState_X(),
                 y: pad.getState_Y(), layer: pad.getState_Layer(), hole: pad.getState_Hole(),
+                shape: pad.getState_Pad(), rotation: pad.getState_Rotation(),
             })),
         });
     }
@@ -108,6 +109,15 @@ try {
             if (!cursor || cursors.has(cursor) || cursors.size >= 19) throw new Error("incomplete PCB ratline pagination");
             cursors.add(cursor);
         } while (true);
+        result.lines = (await eda.pcb_PrimitiveLine.getAll()).map(item => ({
+            id: item.getState_PrimitiveId(), net: item.getState_Net(), layer: item.getState_Layer(),
+            sx: item.getState_StartX(), sy: item.getState_StartY(),
+            ex: item.getState_EndX(), ey: item.getState_EndY(), width: item.getState_LineWidth(),
+        }));
+        result.vias = (await eda.pcb_PrimitiveVia.getAll()).map(item => ({
+            id: item.getState_PrimitiveId(), net: item.getState_Net(), x: item.getState_X(),
+            y: item.getState_Y(), hole: item.getState_HoleDiameter(), diameter: item.getState_Diameter(),
+        }));
         result.stage = "drc";
         result.drc = await eda.pcb_Drc.checkDetailed({ includeGroups: true });
         if (phase === "layout") {

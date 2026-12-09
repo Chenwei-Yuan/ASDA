@@ -24,7 +24,8 @@ def _add_spec_arg(parser: argparse.ArgumentParser) -> None:
 def _backend(args):
     if args.backend == "mock":
         return MockBackend(root=args.out)
-    return LcedaBackend(cli=args.cli, root=args.out, headless=args.headless, with_pcb=args.pcb)
+    return LcedaBackend(cli=args.cli, root=args.out, headless=args.headless, with_pcb=args.pcb,
+                        with_route=getattr(args, "route", False))
 
 
 def _print_result(result: RunResult) -> None:
@@ -99,11 +100,20 @@ def _plan_for_run(args, path: str | Path) -> DesignPlan:
         raise
 
 
+def _expected_routing(result: RunResult) -> dict | None:
+    path = Path(result.artifacts.get("pcb_route_verdict", ""))
+    if not path.is_file():
+        return None
+    metrics = json.loads(path.read_text(encoding="utf-8")).get("metrics", {})
+    return {"traces": metrics.get("trace_count"), "vias": metrics.get("via_count")}
+
+
 def _reopen_generated(args, backend, plan: DesignPlan, result: RunResult) -> bool:
     if not (args.reopen or args.pcb) or (not result.ok and "pcb" not in result.artifacts):
         return result.ok
     reopened = backend.reopen(
         plan, Path(result.artifacts["project"]), output_root=Path(result.project_dir) / "reopen",
+        expected_routing=_expected_routing(result),
     )
     _print_result(reopened)
     return result.ok and reopened.ok
@@ -111,8 +121,14 @@ def _reopen_generated(args, backend, plan: DesignPlan, result: RunResult) -> boo
 
 def cmd_reopen(args) -> int:
     plan = build_plan(load_spec(args.spec), config_dir=args.config)
-    backend = LcedaBackend(cli=args.cli, headless=not args.visible, root=args.out, with_pcb=args.pcb)
-    result = backend.reopen(plan, Path(args.manifest), page_source=args.page)
+    backend = LcedaBackend(cli=args.cli, headless=not args.visible, root=args.out,
+                           with_pcb=args.pcb, with_route=False)
+    sibling = Path(args.manifest).resolve().parent.parent / "pcb_route_verdict.json"
+    expected = None
+    if sibling.is_file():
+        metrics = json.loads(sibling.read_text(encoding="utf-8")).get("metrics", {})
+        expected = {"traces": metrics.get("trace_count"), "vias": metrics.get("via_count")}
+    result = backend.reopen(plan, Path(args.manifest), page_source=args.page, expected_routing=expected)
     _print_result(result)
     return 0 if result.ok else 1
 
@@ -201,6 +217,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cli", default=None)
     p.add_argument("--headless", action="store_true")
     p.add_argument("--pcb", action="store_true", help="生成未布线 PCB，保存后独立重开并核对")
+    p.add_argument("--route", action="store_true", help="在 PCB 上自动布线并做物理连通性与 DRC 验收")
     p.add_argument("--reopen", action="store_true", help="从归档独立重开并复验真实网表和 DRC")
     p.set_defaults(func=cmd_run)
 
@@ -212,6 +229,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cli", default=None)
     p.add_argument("--headless", action="store_true")
     p.add_argument("--pcb", action="store_true", help="生成未布线 PCB，保存后独立重开并核对")
+    p.add_argument("--route", action="store_true", help="在 PCB 上自动布线并做验收")
     p.add_argument("--reopen", action="store_true", help="逐一从归档独立重开并复验")
     p.set_defaults(func=cmd_run_all)
 
@@ -248,6 +266,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--reopen 需要 --backend lceda")
     if getattr(args, "pcb", False) and getattr(args, "backend", "lceda") != "lceda":
         parser.error("--pcb 需要 --backend lceda")
+    if getattr(args, "route", False) and not getattr(args, "pcb", False):
+        parser.error("--route 需要 --pcb")
     try:
         return int(args.func(args))
     except SpecError as exc:
@@ -260,3 +280,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

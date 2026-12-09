@@ -6,7 +6,7 @@ array:
   rows: 8
   cols: 8
   pitch_mm: 20
-  connector: header-1x8
+  connector: header-1x8-female
 
 host:
   board: nano

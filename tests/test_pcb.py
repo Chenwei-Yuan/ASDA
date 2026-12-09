@@ -88,13 +88,20 @@ def test_drc_only_allows_detected_unrouted_pads(board_data):
     assert not pcb.drc_checks(board_data)["ok"]
 
 
-def test_format_classification_requires_exact_metadata_signatures():
-    base = {"severity": "error", "code": "SCHEMA_REQUIRED", "docType": "PCB", "docUuid": "pcb"}
-    problems = [{**base, "type": "PREFERENCE", "id": "PREFERENCE", "field": "preferenceConfig"}]
-    for name in ("DRC", "PROHIBITEDREGION", "BOARDSHAPE", "PARTITION"):
-        problems.append({**base, "type": "PRIMITIVE", "id": f'["PRIMITIVE","{name}",0]', "field": "display"})
-    report = {"summary": {"error": 5}, "problems": problems}
-    assert len(pcb.editor_format_findings(report, "pcb")) == 5
-    assert pcb.editor_format_findings(report, "different-pcb") == []
-    problems[-1]["id"] = '["PRIMITIVE","PAD",0]'
-    assert pcb.editor_format_findings(report, "pcb") == []
+def test_repair_adds_only_schema_required_editor_fields(tmp_path):
+    source = tmp_path / "PCB2.epcb2"
+    lines = [
+        '{"type":"PREFERENCE","ticket":1,"id":"PREFERENCE"}||{"snap":true,"routingMode":"NONE"}|\n',
+        '{"type":"PRIMITIVE","ticket":2,"id":"[\\"PRIMITIVE\\",\\"DRC\\",0]"}||{"color":"#FFCC00"}|\n',
+        '{"type":"PRIMITIVE","ticket":3,"id":"[\\"PRIMITIVE\\",\\"PAD\\",0]"}||{"color":"#111111"}|\n',
+        '{"type":"LINE","ticket":4,"id":"abc"}||{"netName":"GND","x1":0,"y1":0,"x2":10,"y2":0}|\n',
+    ]
+    source.write_text("".join(lines), encoding="utf-8")
+    fixed = pcb.repair_editor_records(source)
+    assert {item["field"] for item in fixed} == {"preferenceConfig", "display"}
+    records = [line.split("||")[1].removesuffix("|") for line in
+               source.read_text(encoding="utf-8").splitlines()]
+    assert '"preferenceConfig":"user"' in records[0]
+    assert '"display":true' in records[1]
+    assert "display" not in records[2] and "preferenceConfig" not in records[3]
+    assert pcb.repair_editor_records(source) == []

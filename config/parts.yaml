@@ -60,6 +60,19 @@ parts:
     manufacturer: XFCN
     pin_count: 8
 
+  # V0.2.3：板端阵列接口改为单排母座。
+  # 依据：现有杜邦线为“母-公”20 cm，鳄鱼夹段为公插；
+  # 板上若继续用公针会出现公-公对接。母座与 KH-2.54FH 系列 1×15 Nano 插座同系列，
+  # 2.54 mm 针距、8 针、直插、塑高 8.5 mm，EDA 库已核对符号 8 针。
+  header_1x8_female:
+    display: 1×8 2.54mm 直插排母（阵列接口）
+    lcsc: C2905417
+    mpn: KH-2.54FH-1X8P-H8.5
+    value: 1x8P Socket 2.54mm
+    footprint: HDR-TH_8P-P2.54-V-F
+    manufacturer: Kinghelm
+    pin_count: 8
+
   header_1x15:
     display: 1×15 2.54mm 直插排母（Nano 插座）
     lcsc: C2932676
