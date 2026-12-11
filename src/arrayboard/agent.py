@@ -1,7 +1,7 @@
 """Agent 层：自然语言 -> 结构化 Requirement -> 领域决策 -> DesignPlan。
 
 默认使用规则解析（零依赖、可离线测试）；
-设置 LLM_API_KEY 后可用 `--llm` 走 OpenAI 兼容接口。
+启用 LLM 时必须由 CLI `--llm --llm-config` 构造 LLMGate，旧环境变量隐式调用已停用。
 
 边界：
 - AI 只负责需求理解和解释，不计算电气数值、不补造传感器参数。
@@ -10,11 +10,7 @@
 
 from __future__ import annotations
 
-import json
-import os
 import re
-import urllib.error
-import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -26,6 +22,7 @@ from .domain.feedback import FeedbackReport, build_feedback
 from .domain.knowledge import DomainError, KnowledgeBase
 from .domain.pipeline import PlanConsistency, build_plan_from_decision
 from .domain.requirements import Requirement, requirement_from_mapping
+from .llm import LLMConfigError, LLMGate, LLMPaidCallNotAuthorized
 from .planner import DesignPlan
 from .spec import DesignSpec, SpecError, load_spec
 
@@ -259,48 +256,46 @@ def parse_requirement_rules(text: str) -> dict[str, Any]:
     }
 
 
-def _llm_json(text: str, system_prompt: str) -> dict[str, Any]:
-    api_key = os.environ.get("LLM_API_KEY")
-    if not api_key:
-        raise SpecError("启用了 --llm 但没有设置 LLM_API_KEY")
-    base = os.environ.get("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-    model = os.environ.get("LLM_MODEL", "gpt-4o-mini")
-    payload = {
-        "model": model,
-        "temperature": 0,
-        "response_format": {"type": "json_object"},
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": text},
-        ],
-    }
-    req = urllib.request.Request(
-        f"{base}/chat/completions",
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key}",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
-            body = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
-        raise SpecError(f"LLM 调用失败（HTTP {exc.code}）：{detail[:300]}") from exc
-    except urllib.error.URLError as exc:
-        raise SpecError(f"LLM 连接失败：{exc}") from exc
+def _gated_llm_json(
+    text: str,
+    system_prompt: str,
+    *,
+    llm_gate: LLMGate | None,
+    case_id: str = "agent",
+    llm_sink: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """唯一的 LLM 请求入口：必须由外部注入已构造的门禁。"""
+    if llm_gate is None:
+        raise LLMPaidCallNotAuthorized(
+            "use_llm=True 但未注入 LLMGate；禁止使用旧 _llm_json 直接读环境变量发请求。"
+            "请通过 CLI --llm --llm-config 构造门禁。"
+        )
+    result = llm_gate.complete(text, system_prompt, case_id=case_id)
+    if llm_sink is not None:
+        llm_sink.update({
+            "call_id": result.call_id,
+            "status": result.status,
+            "provider": llm_gate.config.provider,
+            "model": llm_gate.config.model,
+            "usage": result.usage.to_dict(),
+            "cost_yuan": result.cost_yuan,
+            "elapsed_ms": result.elapsed_ms,
+            "mock": llm_gate.config.provider == "mock",
+        })
+    return result.data
 
-    content = body["choices"][0]["message"]["content"]
-    try:
-        return json.loads(content)
-    except json.JSONDecodeError as exc:
-        raise SpecError(f"LLM 返回的不是 JSON：{content[:300]}") from exc
+
+def _llm_json(text: str, system_prompt: str) -> dict[str, Any]:
+    """旧内部函数已停用；保留名称只为明确报错，不再发起网络请求。"""
+    raise LLMPaidCallNotAuthorized(
+        "旧 _llm_json 已停用：真实调用必须经过 LLMGate 的预算、授权、日志与调用控制。"
+    )
 
 
 def _llm_chat(text: str) -> dict[str, Any]:
-    return _llm_json(text, SYSTEM_PROMPT)
+    raise LLMPaidCallNotAuthorized(
+        "旧 _llm_chat 已停用：请使用 spec_from_text(..., llm_gate=gate)。"
+    )
 
 
 def spec_from_text(
@@ -308,8 +303,13 @@ def spec_from_text(
     out_path: str | Path,
     *,
     use_llm: bool = False,
+    llm_gate: LLMGate | None = None,
 ) -> DesignSpec:
-    data = _llm_chat(text) if use_llm else parse_text_rules(text)
+    data = (
+        _gated_llm_json(text, SYSTEM_PROMPT, llm_gate=llm_gate, case_id="parse")
+        if use_llm
+        else parse_text_rules(text)
+    )
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(
@@ -324,9 +324,16 @@ def requirement_from_text(
     out_path: str | Path,
     *,
     use_llm: bool = False,
+    llm_gate: LLMGate | None = None,
+    llm_sink: dict[str, Any] | None = None,
 ) -> Requirement:
     data = (
-        _llm_json(text, SYSTEM_PROMPT_REQUIREMENT)
+        _gated_llm_json(
+            text, SYSTEM_PROMPT_REQUIREMENT,
+            llm_gate=llm_gate,
+            case_id="requirement",
+            llm_sink=llm_sink,
+        )
         if use_llm
         else parse_requirement_rules(text)
     )
@@ -347,6 +354,7 @@ class AgentOutcome:
     consistency: PlanConsistency | None = None
     feedback: FeedbackReport | None = None
     plan_error: list[str] = field(default_factory=list)
+    llm: dict[str, Any] | None = None
 
     @property
     def confirmation_fields(self) -> tuple[str, ...]:
@@ -359,6 +367,7 @@ class AgentOutcome:
             "plan_consistency": None if self.consistency is None else self.consistency.to_dict(),
             "feedback": None if self.feedback is None else self.feedback.to_dict(),
             "plan_error": list(self.plan_error),
+            "llm": None if self.llm is None else dict(self.llm),
             "plan": None if self.plan is None else {
                 "meta": self.plan.meta,
                 "spec": {
@@ -377,10 +386,18 @@ def evaluate_text(
     requirement_path: str | Path,
     *,
     use_llm: bool = False,
+    llm_gate: LLMGate | None = None,
     knowledge_path: str | Path | None = None,
     config_dir: str | Path | None = None,
 ) -> AgentOutcome:
-    requirement = requirement_from_text(text, requirement_path, use_llm=use_llm)
+    llm_meta: dict[str, Any] | None = {} if use_llm else None
+    requirement = requirement_from_text(
+        text,
+        requirement_path,
+        use_llm=use_llm,
+        llm_gate=llm_gate,
+        llm_sink=llm_meta,
+    )
     knowledge = KnowledgeBase.load(knowledge_path)
     result = DecisionEngine(knowledge).evaluate(requirement)
 
@@ -406,4 +423,5 @@ def evaluate_text(
         consistency=consistency,
         feedback=feedback,
         plan_error=plan_error,
+        llm=llm_meta or None,
     )

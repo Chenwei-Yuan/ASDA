@@ -8,6 +8,8 @@ import sys
 from time import perf_counter
 from pathlib import Path
 
+import yaml
+
 from .agent import evaluate_text, spec_from_text
 from . import __version__
 from .backend import RunResult
@@ -18,6 +20,7 @@ from .domain.pipeline import build_plan_from_decision
 from .domain.requirements import load_requirement
 from .execution import NativeCliBackend
 from .lceda import LcedaBackend, new_run_dir, retain_input, write_json
+from .llm import LLMConfig, LLMConfigError, LLMError, LLMGate, LLMPaidCallNotAuthorized
 from .manufacturing import (
     ManufacturingExporter,
     ManufacturingPolicy,
@@ -34,6 +37,17 @@ from .spec import SpecError, load_spec
 
 def _add_spec_arg(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("spec", help="YAML 规格文件路径")
+
+
+def _add_llm_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--llm", action="store_true",
+                        help="启用 LLM 解析；必须同时提供 --llm-config，禁止旧环境变量隐式调用")
+    parser.add_argument("--llm-config", default=None, help="LLM YAML 配置（不含密钥值）")
+    parser.add_argument("--llm-out", default=None, help="调用日志与预算账本目录")
+    parser.add_argument("--llm-mode", choices=["mock", "real"], default="mock",
+                        help="默认 mock；real 必须显式付费确认")
+    parser.add_argument("--i-know-this-costs-money", action="store_true",
+                        help="仅真实付费实验使用；明确确认会产生费用")
 
 
 def _resolve_backend_name(args) -> str:
@@ -60,6 +74,50 @@ def _backend(args):
     if name == "native_cli":
         return NativeCliBackend(inner)
     return inner
+
+
+def _make_llm_gate(args, default_out: Path) -> LLMGate | None:
+    """CLI 唯一的 LLM 门禁构造入口；未显式 --llm 时绝不发请求。"""
+    llm_requested = bool(getattr(args, "llm", False))
+    has_llm_flags = bool(
+        getattr(args, "llm_config", None)
+        or getattr(args, "llm_out", None)
+        or getattr(args, "i_know_this_costs_money", False)
+        or getattr(args, "llm_mode", "mock") == "real"
+    )
+    if not llm_requested:
+        if has_llm_flags:
+            raise LLMConfigError("--llm-config/--llm-out/--llm-mode real/--i-know-this-costs-money 必须与 --llm 一起使用")
+        return None
+
+    config_path = getattr(args, "llm_config", None)
+    if not config_path:
+        raise LLMConfigError("--llm 需要 --llm-config；旧环境变量隐式调用已停用")
+    raw = yaml.safe_load(Path(config_path).read_text(encoding="utf-8")) or {}
+    config = LLMConfig.from_mapping(raw)
+    mode = getattr(args, "llm_mode", "mock")
+    if mode == "real":
+        if not getattr(args, "i_know_this_costs_money", False):
+            raise LLMPaidCallNotAuthorized("真实付费调用未授权：缺少 --i-know-this-costs-money")
+        if config.provider == "mock":
+            raise LLMConfigError("--llm-mode real 不能使用 mock provider")
+        if not config.allow_paid:
+            raise LLMPaidCallNotAuthorized("真实付费调用未授权：配置 allow_paid 必须为 true")
+        if not config.budget_ledger:
+            raise LLMConfigError(
+                "真实模式配置必须设置稳定的 budget_ledger；不得因更换 --out 目录重置授权预算"
+            )
+    elif config.provider != "mock":
+        raise LLMConfigError("--llm-mode mock 只允许 mock provider；真实配置请显式 --llm-mode real")
+
+    out = Path(getattr(args, "llm_out", None) or (default_out / "llm"))
+    gate = LLMGate(config, out)
+    preflight = gate.preflight()
+    if not preflight["ok"]:
+        gate.close()
+        failed = ", ".join(item["id"] for item in preflight["checks"] if not item["ok"])
+        raise LLMConfigError(f"LLM 预检失败：{failed}；未发起任何请求")
+    return gate
 
 
 def _print_result(result: RunResult) -> None:
@@ -204,7 +262,13 @@ def cmd_run_all(args) -> int:
 
 
 def cmd_parse(args) -> int:
-    spec = spec_from_text(args.text, args.out, use_llm=args.llm)
+    out_path = Path(args.out)
+    gate = _make_llm_gate(args, out_path.parent)
+    try:
+        spec = spec_from_text(args.text, args.out, use_llm=args.llm, llm_gate=gate)
+    finally:
+        if gate is not None:
+            gate.close()
     print(f"已生成规格：{args.out}")
     print(
         f"{spec.rows}×{spec.cols}，{spec.board.width_mm}×{spec.board.height_mm} mm，"
@@ -383,13 +447,19 @@ def cmd_agent_run(args) -> int:
     args.backend = _resolve_backend_name(args)
     out = Path(args.out) if args.out else Path("build") / "v050" / "agent" / "run"
     out.mkdir(parents=True, exist_ok=True)
-    outcome = evaluate_text(
-        args.text,
-        out / "requirement.yaml",
-        use_llm=args.llm,
-        knowledge_path=args.knowledge,
-        config_dir=args.config,
-    )
+    gate = _make_llm_gate(args, out)
+    try:
+        outcome = evaluate_text(
+            args.text,
+            out / "requirement.yaml",
+            use_llm=args.llm,
+            llm_gate=gate,
+            knowledge_path=args.knowledge,
+            config_dir=args.config,
+        )
+    finally:
+        if gate is not None:
+            gate.close()
     result = outcome.decision
     _decision_artifacts(result, outcome.requirement, out)
 
@@ -630,7 +700,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--reopen", action="store_true")
     p.add_argument("--manufacture", action="store_true",
                    help="在真实工程上导出 Gerber/BOM/PnP/网表并做文件级验收（不自动放行）")
-    p.add_argument("--llm", action="store_true", help="使用 LLM 解析；未设置 LLM_API_KEY 时失败")
+    _add_llm_args(p)
     p.set_defaults(func=cmd_agent_run)
 
     p = sub.add_parser("decide-run", help="决策直接驱动 DesignPlan 与真实 EDA")
@@ -656,7 +726,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("parse", help="自然语言 -> YAML 规格")
     p.add_argument("text")
     p.add_argument("--out", required=True)
-    p.add_argument("--llm", action="store_true")
+    _add_llm_args(p)
     p.set_defaults(func=cmd_parse)
 
     p = sub.add_parser("verify", help="用已有网表核对规划")
@@ -692,6 +762,9 @@ def main(argv: list[str] | None = None) -> int:
     except DomainError as exc:
         print(f"领域错误：{exc}", file=sys.stderr)
         return 2
+    except LLMError as exc:
+        print(f"LLM 门禁错误（{getattr(exc, 'code', 'LLM-999')}）：{exc}", file=sys.stderr)
+        return 5
     except KeyboardInterrupt:
         print("已中断", file=sys.stderr)
         return 130

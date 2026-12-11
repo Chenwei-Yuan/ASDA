@@ -37,7 +37,7 @@ python -m arrayboard.llm_eval `
 2. 另建真实配置，`provider` 为 `openai` 或 `bailian`，`allow_paid: true`，`budget_yuan > 0`，单价按实际合同填写；
 3. 密钥只放在 `api_key_env` 指向的环境变量，不写入仓库、聊天或命令历史；
 4. 使用冻结的 `cases.yaml` 和同一 prompt；不得把 `expected`/`mock_response` 发给模型；
-5. 使用独立 `--out` 目录，账本初始为空；
+5. 配置稳定的 `budget_ledger`（仓库外或固定证据路径）；首次为空，多轮累计；更换 `--out` 不得重置授权总预算；
 6. 显式传入 `--mode real --i-know-this-costs-money`。
 
 ```powershell

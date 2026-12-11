@@ -534,6 +534,10 @@ def run_experiment(
             raise LLMError("真实模式不能使用 mock provider")
         if config.budget_yuan <= 0:
             raise LLMError("真实模式必须设置正数 budget_yuan")
+        if not config.budget_ledger:
+            raise LLMError(
+                "真实模式必须设置稳定的 budget_ledger；不得因更换 --out 输出目录而重置授权预算"
+            )
         gate = LLMGate(config, out_dir / "llm", transport=transport)
     else:
         if config.provider != "mock":

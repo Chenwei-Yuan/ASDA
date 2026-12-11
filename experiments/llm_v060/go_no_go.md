@@ -1,4 +1,4 @@
-# V0.6.0-B GO / NO-GO 检查清单
+# V0.6.0-J1 GO / NO-GO 检查清单
 
 2026-12-11｜**当前：付费 LLM 实验 NO-GO；E02 NO-GO；本轮均未启动。**
 
@@ -7,12 +7,13 @@
 ### GO 必须全部满足
 
 - [ ] 用户明确批准：模型、provider、预算上限、重复轮次和试次窗口。
-- [ ] 真实配置：`provider` 为 `openai`/`bailian`，`allow_paid: true`，`budget_yuan > 0`。
+- [ ] 真实配置：`provider` 仅 `openai`/`bailian`；`base_url` 必须是已确认端点（OpenAI 官方或百炼 compatible-mode）；`model` 必须是已确认模型；`allow_paid: true`，`budget_yuan > 0`。
 - [ ] 单价按实际合同填写；不沿用过期价格。
 - [ ] 密钥只通过 `api_key_env` 指向的环境变量提供；不在仓库、聊天、命令历史中。
 - [ ] `cases.yaml`、`SYSTEM_PROMPT_REQUIREMENT`、实验附加 prompt 的哈希已记录；本轮后未改动。
 - [ ] `expected` / `mock_response` 没有进入模型请求或模型可见目录。
-- [ ] 独立 `--out` 目录；`llm/budget_ledger.json` 尚不存在或为空；`llm/calls.jsonl` 为空。
+- [ ] 配置稳定的 `budget_ledger`（仓库外或固定证据路径）；首次为空，多轮累计；不得因更换 `--out` 重置已授权总预算。
+- [ ] 独立 `llm/calls.jsonl`；首次为空；每轮结束保留原始调用记录。
 - [ ] `llm_preflight.json` 全部 `ok`。
 - [ ] 先用 flash × 1 轮核对协议、usage、费用；确认后再 3 轮。
 - [ ] 失败、超时、缺 usage、超预算都保留原始记录，不删失败重跑成“全绿”。

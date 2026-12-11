@@ -205,6 +205,17 @@ class LLMConfig:
     max_retries: int = 0
     response_format_json: bool = True
     extra_body: dict[str, Any] = field(default_factory=dict)
+    budget_ledger: str | None = None
+    # 真实 provider 只允许经过人工确认的默认 HTTPS 接口与模型前缀。
+    # 变更这里必须走代码审查，配置文件的 base_url/model 不能自行扩展。
+    CONFIRMED_BASE_URLS = {
+        "openai": "https://api.openai.com/v1",
+        "bailian": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    }
+    CONFIRMED_MODEL_PREFIXES = {
+        "openai": ("gpt-", "o1", "o3", "o4"),
+        "bailian": ("qwen", "qwq"),
+    }
 
     @classmethod
     def from_mapping(cls, raw: Any) -> "LLMConfig":
@@ -252,6 +263,14 @@ class LLMConfig:
         except (TypeError, ValueError) as exc:
             raise LLMConfigError(f"extra_body 必须可 JSON 序列化：{exc}") from exc
 
+        ledger_raw = raw.get("budget_ledger")
+        if ledger_raw is None:
+            budget_ledger = None
+        elif not isinstance(ledger_raw, str) or not ledger_raw.strip():
+            raise LLMConfigError("budget_ledger 必须是非空路径字符串")
+        else:
+            budget_ledger = ledger_raw.strip()
+
         config = cls(
             provider=provider,
             model=model,
@@ -266,6 +285,7 @@ class LLMConfig:
             max_retries=_strict_int(raw.get("max_retries", 0), "max_retries"),
             response_format_json=_strict_bool(raw.get("response_format_json", True), "response_format_json"),
             extra_body=extra_body,
+            budget_ledger=budget_ledger,
         )
         config.validate()
         return config
@@ -277,6 +297,18 @@ class LLMConfig:
             raise LLMConfigError("model 不能为空")
         if self.provider != "mock" and not self.base_url.startswith(("http://", "https://")):
             raise LLMConfigError("base_url 必须是 http(s) URL")
+        if self.provider != "mock":
+            expected_url = self.CONFIRMED_BASE_URLS.get(self.provider)
+            if not expected_url or self.base_url.rstrip("/") != expected_url:
+                raise LLMConfigError(
+                    f"{self.provider} 只允许已确认的 HTTPS 接口 {expected_url!r}；"
+                    "不得用配置或 extra_body 改接到未确认端点"
+                )
+            prefixes = self.CONFIRMED_MODEL_PREFIXES.get(self.provider, ())
+            if not any(self.model.startswith(prefix) for prefix in prefixes):
+                raise LLMConfigError(
+                    f"{self.provider} 只允许已确认的模型前缀 {prefixes}；当前 {self.model!r} 未确认"
+                )
         if not self.api_key_env:
             raise LLMConfigError("api_key_env 不能为空")
         if not math.isfinite(float(self.timeout_s)) or not (0 < self.timeout_s <= 600):
@@ -287,11 +319,20 @@ class LLMConfig:
             raise LLMConfigError("temperature 必须在 0–2 且为有限数")
         if not math.isfinite(float(self.budget_yuan)) or self.budget_yuan < 0:
             raise LLMConfigError("budget_yuan 必须是有限非负数")
+        if self.budget_ledger is not None and (
+            not isinstance(self.budget_ledger, str) or not self.budget_ledger.strip()
+        ):
+            raise LLMConfigError("budget_ledger 必须是非空路径字符串")
         if self.provider != "mock":
             if self.budget_yuan <= 0:
                 raise LLMConfigError("真实 provider 必须设置正数 budget_yuan")
-            if self.price.input_per_million_cny + self.price.output_per_million_cny <= 0:
-                raise LLMConfigError("真实 provider 必须有有效计费单价；零单价配置拒绝")
+            if (
+                self.price.input_per_million_cny <= 0
+                or self.price.output_per_million_cny <= 0
+            ):
+                raise LLMConfigError(
+                    "真实 provider 的输入/输出单价都必须为正数；任一分项零单价配置拒绝"
+                )
         if self.max_retries < 0 or self.max_retries > 2:
             raise LLMConfigError("max_retries 只允许 0–2")
         if self.max_retries != 0:
@@ -324,6 +365,7 @@ class LLMConfig:
             "max_retries": self.max_retries,
             "response_format_json": self.response_format_json,
             "extra_body_keys": sorted(self.extra_body.keys()),
+            "budget_ledger": self.budget_ledger,
         }
 
 
@@ -720,8 +762,9 @@ class LLMGate:
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self.transport = transport or (ScriptedTransport({}) if config.provider == "mock" else UrllibTransport())
         self.logger = CallLogger(self.out_dir / "calls.jsonl")
+        ledger_path = Path(config.budget_ledger) if config.budget_ledger else self.out_dir / "budget_ledger.json"
         self.ledger = (
-            BudgetLedger(self.out_dir / "budget_ledger.json", config.budget_yuan)
+            BudgetLedger(ledger_path, config.budget_yuan)
             if config.budget_yuan > 0
             else None
         )
@@ -741,6 +784,11 @@ class LLMGate:
             add("config.paid", True, "mock 不发起付费请求")
         else:
             add("config.allow_paid", self.config.allow_paid, str(self.config.allow_paid))
+            add(
+                "config.budget_ledger",
+                bool(self.config.budget_ledger),
+                self.config.budget_ledger or "未配置稳定账本（真实调用将拒绝）",
+            )
             add("config.budget", self.config.budget_yuan > 0, f"{self.config.budget_yuan:.6f} 元")
             add("config.api_key_present", self.config.api_key_present(), self.config.api_key_env)
             if self.ledger is not None:
@@ -753,6 +801,10 @@ class LLMGate:
                 raise LLMPaidCallNotAuthorized("真实模型调用未授权：必须显式 allow_paid=True")
             if self.config.budget_yuan <= 0:
                 raise LLMBudgetError("真实模型调用必须设置正数 budget_yuan")
+            if not self.config.budget_ledger:
+                raise LLMConfigError(
+                    "真实模型调用必须设置稳定的 budget_ledger；不得因更换输出目录重置授权预算"
+                )
             if not self.config.api_key_present():
                 raise LLMConfigError(
                     f"真实模型调用缺少环境变量 {self.config.api_key_env}（不读取/不输出其值）"

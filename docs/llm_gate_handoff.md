@@ -1,6 +1,6 @@
 # 旧 `agent.py --llm` 接入新 LLM 门禁：最小交接方案
 
-2026-12-11｜V0.6.0-B 付费门禁整改｜**本轮未实施，交由 J1 集成人执行**
+2026-12-11｜V0.6.0-B 付费门禁整改｜**已于 V0.6.0-J1 由集成人实施**
 
 ## 1. 为什么不能直接放行
 
@@ -42,7 +42,7 @@ def evaluate_text(
 
 1. `use_llm=False`：完全走现有确定性规则，忽略 `llm_gate`。
 2. `use_llm=True` 且 `llm_gate is not None`：调用
-   `llm_gate.parse_requirement(text, SYSTEM_PROMPT_REQUIREMENT, case_id=...)`，
+   `llm_gate.complete(text, SYSTEM_PROMPT_REQUIREMENT, case_id=...)`，
    得到 JSON 后仍交给 `requirement_from_mapping`，不得跳过校验。
 3. `use_llm=True` 且 `llm_gate is None`：**明确拒绝**，抛出
    `LLMPaidCallNotAuthorized` 或 `LLMConfigError`，错误信息说明“必须通过 CLI 构造门禁”。
@@ -98,3 +98,13 @@ def evaluate_text(
 | `docs/llm_gate_handoff.md` | 本文件 | 作为实施依据 |
 
 本方案不改变 `LLMGate` 的预算、授权、日志和错误分类语义；接入层只负责构造、注入和释放。
+
+## 5. J1 实施结果（2026-12-11）
+
+- `agent.py` 新增唯一请求函数 `_gated_llm_json(...)`；`_llm_json` / `_llm_chat` 保留名称但直接抛 `LLMPaidCallNotAuthorized`，不再读环境变量、不再发 HTTP。
+- `spec_from_text`、`requirement_from_text`、`evaluate_text` 均接受 `llm_gate`；`use_llm=True` 且无 gate 时拒绝。`requirement_from_text` 另有 `llm_sink`，`AgentOutcome.llm` 记录 provider/model/usage/cost/mock。
+- `cli.py` 的 `parse` 与 `agent-run` 统一使用 `_add_llm_args` / `_make_llm_gate`；只传 `--llm` 缺配置、真实模式缺付费确认、真实模式缺稳定 `budget_ledger` 均拒绝。
+- `LLMConfig` 新增 `budget_ledger`；真实模式必须配置稳定账本，`LLMGate` 用它而不是 `--llm-out` 下的默认账本，因此换输出目录不会重置预算。
+- 真实 provider 只允许确认过的 HTTPS 端点与模型前缀；配置或 `extra_body` 改接未确认端点会被拒绝。
+- 新增 `tests/test_agent_llm_gate_v060.py`：Mock → Requirement → 决策 → DesignPlan、无 gate 拒绝、预算不足、协议错误、不支持需求、CLI 拒绝路径。
+- 本轮未调用付费模型；真实实验仍为 NO-GO，等待用户授权。

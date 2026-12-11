@@ -14,6 +14,7 @@ from arrayboard.llm import (
     LLMConfig,
     LLMConfigError,
     LLMConnectionError,
+    LLMError,
     LLMGate,
     LLMPaidCallNotAuthorized,
     LLMProtocolError,
@@ -49,8 +50,8 @@ class FakeTransport:
 def _config(**overrides):
     base = {
         "provider": "openai",
-        "model": "test-model",
-        "base_url": "https://example.invalid/v1",
+        "model": "gpt-4o-mini",
+        "base_url": "https://api.openai.com/v1",
         "api_key_env": "V060_TEST_KEY",
         "timeout_s": 5,
         "max_output_tokens": 64,
@@ -111,6 +112,7 @@ def test_paid_call_reserves_budget_before_request(tmp_path, monkeypatch):
         _config(
             allow_paid=True,
             budget_yuan=0.0001,
+            budget_ledger=str(tmp_path / "budget.json"),
             price={"input_per_million_cny": 1000000, "output_per_million_cny": 1000000},
         ),
         tmp_path,
@@ -119,7 +121,7 @@ def test_paid_call_reserves_budget_before_request(tmp_path, monkeypatch):
     with pytest.raises(LLMBudgetError):
         gate.complete("test", "system")
     assert transport.calls == []
-    ledger = json.loads((tmp_path / "budget_ledger.json").read_text(encoding="utf-8"))
+    ledger = json.loads((tmp_path / "budget.json").read_text(encoding="utf-8"))
     assert ledger["spent_yuan"] == 0
     assert ledger["reserved_yuan"] == 0
 
@@ -128,7 +130,11 @@ def test_paid_call_records_usage_and_cost_without_key(tmp_path, monkeypatch):
     secret = "sk-this-must-never-appear-in-logs-123456"
     monkeypatch.setenv("V060_TEST_KEY", secret)
     transport = FakeTransport(payload=_response('{"array": {"rows": 4, "cols": 4}}'))
-    gate = LLMGate(_config(allow_paid=True, budget_yuan=1.0), tmp_path, transport=transport)
+    gate = LLMGate(
+        _config(allow_paid=True, budget_yuan=1.0, budget_ledger=str(tmp_path / "budget.json")),
+        tmp_path,
+        transport=transport,
+    )
     result = gate.complete("需求", "system", case_id="T01")
     assert result.cost_yuan == pytest.approx(100 / 1e6 * 2 + 50 / 1e6 * 8)
     assert result.usage.source == "api"
@@ -137,7 +143,7 @@ def test_paid_call_records_usage_and_cost_without_key(tmp_path, monkeypatch):
     assert secret not in log_text
     assert "Authorization" not in log_text
     assert json.loads(log_text.strip())["case_id"] == "T01"
-    ledger = json.loads((tmp_path / "budget_ledger.json").read_text(encoding="utf-8"))
+    ledger = json.loads((tmp_path / "budget.json").read_text(encoding="utf-8"))
     assert ledger["spent_yuan"] == pytest.approx(result.cost_yuan)
     assert ledger["reserved_yuan"] == 0
 
@@ -236,6 +242,10 @@ def test_real_provider_rejects_zero_price_and_zero_budget():
         _config(budget_yuan=0)
     with pytest.raises(LLMConfigError):
         _config(price={"input_per_million_cny": 0, "output_per_million_cny": 0})
+    with pytest.raises(LLMConfigError):
+        _config(price={"input_per_million_cny": 0, "output_per_million_cny": 8})
+    with pytest.raises(LLMConfigError):
+        _config(price={"input_per_million_cny": 2, "output_per_million_cny": 0})
 
 
 def test_budget_ledger_rejects_single_instance_concurrency(tmp_path):
@@ -276,7 +286,11 @@ def test_budget_ledger_rejects_cross_process_concurrency(tmp_path):
 def test_missing_key_blocks_real_call_before_transport(tmp_path, monkeypatch):
     monkeypatch.delenv("V060_TEST_KEY", raising=False)
     transport = FakeTransport(payload=_response('{"ok": true}'))
-    gate = LLMGate(_config(allow_paid=True, budget_yuan=1.0), tmp_path, transport=transport)
+    gate = LLMGate(
+        _config(allow_paid=True, budget_yuan=1.0, budget_ledger=str(tmp_path / "budget.json")),
+        tmp_path,
+        transport=transport,
+    )
     assert gate.preflight()["ok"] is False
     with pytest.raises(LLMConfigError):
         gate.complete("test", "system")
@@ -294,7 +308,11 @@ def test_real_mode_marks_real_calls_and_summary(tmp_path, monkeypatch):
     result = run_experiment(
         CASES_PATH,
         tmp_path,
-        config=_config(allow_paid=True, budget_yuan=1.0),
+        config=_config(
+            allow_paid=True,
+            budget_yuan=1.0,
+            budget_ledger=str(tmp_path / "authorized_budget.json"),
+        ),
         mode="real",
         paid_authorized=True,
         transport=transport,
@@ -309,6 +327,59 @@ def test_real_mode_marks_real_calls_and_summary(tmp_path, monkeypatch):
     summary = (tmp_path / "summary.md").read_text(encoding="utf-8")
     assert "真实调用" in summary and "Mock" not in summary.splitlines()[0]
     assert "真实付费实验" in summary
+
+
+def test_real_budget_ledger_survives_output_directory_change(tmp_path, monkeypatch):
+    import yaml
+
+    monkeypatch.setenv("V060_TEST_KEY", "not-a-real-key")
+    cases = yaml.safe_load(CASES_PATH.read_text(encoding="utf-8"))["cases"]
+    responses = {case["id"]: case["mock_response"] for case in cases}
+    ledger = tmp_path / "authorized_budget.json"
+    config = _config(
+        allow_paid=True,
+        budget_yuan=1.0,
+        budget_ledger=str(ledger),
+    )
+    transport1 = ScriptedTransport(responses, usage={"prompt_tokens": 10, "completion_tokens": 5})
+    transport2 = ScriptedTransport(responses, usage={"prompt_tokens": 10, "completion_tokens": 5})
+    run_experiment(
+        CASES_PATH, tmp_path / "out1",
+        config=config, mode="real", paid_authorized=True, transport=transport1,
+    )
+    spent1 = json.loads(ledger.read_text(encoding="utf-8"))["spent_yuan"]
+    run_experiment(
+        CASES_PATH, tmp_path / "out2",
+        config=config, mode="real", paid_authorized=True, transport=transport2,
+    )
+    spent2 = json.loads(ledger.read_text(encoding="utf-8"))["spent_yuan"]
+    assert spent1 > 0
+    assert spent2 > spent1
+    assert (tmp_path / "out1" / "llm" / "calls.jsonl").is_file()
+    assert (tmp_path / "out2" / "llm" / "calls.jsonl").is_file()
+
+
+def test_real_mode_without_stable_budget_ledger_is_rejected(tmp_path, monkeypatch):
+    monkeypatch.setenv("V060_TEST_KEY", "not-a-real-key")
+    with pytest.raises(LLMError, match="budget_ledger"):
+        run_experiment(
+            CASES_PATH,
+            tmp_path,
+            config=_config(allow_paid=True, budget_yuan=1.0),
+            mode="real",
+            paid_authorized=True,
+            transport=ScriptedTransport({}),
+        )
+
+
+def test_real_provider_rejects_unconfirmed_endpoint():
+    with pytest.raises(LLMConfigError, match="已确认的 HTTPS 接口"):
+        _config(base_url="https://api.openai.com.evil/v1")
+
+
+def test_real_provider_rejects_unconfirmed_model():
+    with pytest.raises(LLMConfigError, match="已确认的模型前缀"):
+        _config(model="arbitrary-model")
 
 
 def test_network_failure_is_not_counted_as_semantic_block(tmp_path):
