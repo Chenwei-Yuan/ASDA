@@ -1,4 +1,4 @@
-# 制造交付模块（V0.5.0）
+# 制造交付模块（V0.6.0）
 
 > 范围：`src/arrayboard/manufacturing/`、`src/arrayboard/js/mfg_export_all.js`、
 > `tests/test_manufacturing.py`。本模块不修改 `agent.py`、`domain/`、`planner.py`、`cli.py`。
@@ -48,7 +48,7 @@ from arrayboard.manufacturing import (
 exporter = ManufacturingExporter(
     policy=ManufacturingPolicy(
         design_name="tactile-4x4-nano",     # 必须与工程/ BOM Project Title 一致
-        design_version="0.5.0",             # 本次交付版本
+        design_version="0.6.0",             # 本次交付版本
         board_width_mm=45.0, board_height_mm=30.0,  # 用于 PnP 越界检查
     ),
     output_root="build/v050/manufacturing", # 受控输出根，构造时固定
@@ -155,7 +155,7 @@ report = verify_package(package_dir)
 ## 4. 交付包结构
 
 ```text
-tactile-4x4-nano-0.5.0-mfg-20261211-063000-ae156af7/
+tactile-16x16-nano-0.6.0-mfg-20261211-074952-c1b145e7/
   artifacts/
     gerber.zip
     drill/Drill_PTH_Through.DRL
@@ -246,9 +246,9 @@ PYTHONPATH=src ../01_参赛仓库/.venv/Scripts/python.exe -m pytest --ignore=te
 
 夹具来源说明：`gerber.zip` / `bom.xlsx` / `pnp.csv` 是 V0.3.0 真实 EDA 导出；`netlist.net` 与 `design.enet` 由该 4×4 设计的 `expected.net` 连接关系派生，用于让 BOM/PnP/网表交叉校验可复现，**不代表一次真实的 `.enet` 导出**。真实 `.enet` 的字段差异（尤其物料属性缺失）已在第 8 节列为 J1 待验证项。
 
-## 8. 已知限制 / 待 J1 验证
+## 8. 已知限制 / 后续验证
 
-1. **真实 EDA 未在本轮运行**。`mfg_export_all.js` 的 API 参数来自官方文档与 Benchmark 实测，但未在 V0.5.0 会话中实跑；J1 需确认 `getNetlistFile(..., PROTEL2)` 返回内容与原理图 Protel2 网表逐引脚一致。
+1. **真实 EDA 已完成 4×4/8×8/16×16**：V0.5.0-J1 与 V0.6.0 均通过 `NativeCliManufacturingProvider` 实跑；客户端版本变化后仍需复核 `getNetlistFile(..., PROTEL2)` 与原理图 Protel2 逐引脚一致。
 2. **BOM/PnP 列名随客户端语言变化**。解析器支持中英文别名与表头前 20 行探测；若企业版列名不同，补别名而不是改规则。
 3. **PnP 旋转/镜像语义未做封装级校验**。本模块只校验列存在、数值有效、位号覆盖与板框范围；贴装方向仍需人工/DFM 复核。
 4. **Gerber 只做结构校验**（层齐全、`%FS`/`%ADD`/`M02`、CRC），不证明图形正确；DFM 由后续模块或人工完成。

@@ -68,7 +68,7 @@ ASDA 面向阵列感知采集板（电阻式触觉阵列、传感器矩阵等）
 
 执行顺序按阶段推进：真实硬件验证 → 工程闭环 → 经验抽象为规则与测试 → Agent 实现 → 竞赛验收。当前处于“Agent 受限闭环”阶段：自然语言需求已能进入确定性领域决策并生成真实工程，但自主改版、开放域拓扑发现和模型直接生成电气数值仍未实现。
 
-**当前版本能力：** V0.5.0-A 仍只支持 Arduino Nano 宿主与 CD4051 扫描架构；新增“自然语言→Requirement→参数确认→领域决策→DesignPlan→真实 EDA”闭环与有限纠错，但 `cd4067`/`advanced_tia` 只有候选资料，不能执行。`min_fps` 默认指完整数据输出帧率；缺失 `output_overhead_ms` 且要求帧率时返回 `needs_confirmation`，只有显式 `fps_basis: scan` 才按扫描上限验收。缺失板框也返回 `needs_confirmation`，只有显式 `accept_default_board: true` 才使用 50×35 mm。真实后端 `native_cli` 为默认；带 `--pcb/--reopen` 时若未显式指定 `--backend`，自动使用 `native_cli`。纯离线 `run` 仍默认 `mock`，以保留 V0.2.3 回归行为。`eprj3` 是实验后端，未替换默认链路。
+**当前版本能力：** V0.6.0-A 仍只支持 Arduino Nano 宿主与 CD4051 扫描架构；已用 `cd4051_banked` 打通 16×16 真实 EDA 闭环（786 走线 / 145 过孔 / 45 网单岛 / DRC 0 / 独立重开一致 / 制造包完整），`cd4067`/`advanced_tia` 仍只有候选资料，不能执行。`min_fps` 默认指完整数据输出帧率；缺失 `output_overhead_ms` 且要求帧率时返回 `needs_confirmation`，只有显式 `fps_basis: scan` 才按扫描上限验收。缺失板框也返回 `needs_confirmation`，只有显式 `accept_default_board: true` 才使用 50×35 mm。真实后端 `native_cli` 为默认；带 `--pcb/--reopen` 时若未显式指定 `--backend`，自动使用 `native_cli`。纯离线 `run` 仍默认 `mock`，以保留 V0.2.3 回归行为。`eprj3` 是实验后端，未替换默认链路。
 
 **本届研发范围：** 聚焦阵列感知采集硬件，仅做两层 PCB；基于真实硬件验证逐步扩展 STM32、单路 TIA 等采集架构，多通道模拟前端为待评估路线。四层、六层板教程仅作工具学习参考。两层板无法满足约束时，报告冲突，不强行给出合格结论。
 
@@ -81,7 +81,7 @@ ASDA 面向阵列感知采集板（电阻式触觉阵列、传感器矩阵等）
 - **真实 PCB 生成与布局。** 建立 Board 关联、导入器件与网络、按板框和 Nano 机械约束计算初始布局，核对焊盘、网络、板框闭合与铜层数。
 - **自动布线调用与独立验收。** 调用编辑器官方自动布线引擎，按 `PWR / GND / ADC / ADDR / ELECTRODE` 分类给定优先级和层方向，失败时按阶梯重试；布线后按真实焊盘形状和线宽重建铜箔，检查逐网单岛、跨网接触和游离铜。
 - **工程闭环验收。** 网表逐网络差异、BOM 双源核对、原理图/PCB DRC、磁盘落盘记录数核对、独立会话重开比对，全部有结构化输出。
-- **离线回归测试。** 不依赖 EDA 的 96 项测试可通过 `scripts/test.ps1 -Offline` 运行。V0.4.1 原有 86 项，V0.5.0-A 新增 10 项门禁、自然语言与纠错测试。
+- **离线回归测试。** 不依赖 EDA 的 136 项测试可通过 `scripts/test.ps1 -Offline` 运行。V0.5.0-J1 为 132 项，V0.6.0 新增 4 项制造溯源失败关闭测试。
 - **阵列领域决策（受限）。** 读取公开知识库与需求 YAML，按容量、GPIO、供电/逻辑/ADC、分压量程、帧预算、成本、板框占位做确定性计算；只允许 `cd4051_single`、`cd4051_banked` 进入选择，`cd4067_divider`、`advanced_tia` 仅作候选并明确阻塞。
 - **自然语言入口（V0.5.0-A）。** 规则解析可把完整中文需求转成 `Requirement`，再进入领域决策和 DesignPlan；可选 `--llm` 只用于需求抽取，不参与电气数值、拓扑评分或布局决策。信息不足时返回 `needs_confirmation` 和具体待确认字段，不编造阻值、FPS、成本或宿主能力。
 - **有限纠错（V0.5.0-A）。** `CorrectionLoop` 最多 2 次，只接受用户显式给出的 overrides；每轮记录 Requirement、overrides、决策状态和反馈，不自动放宽硬约束、不自动加预算、不把失败工程标记为成功。
