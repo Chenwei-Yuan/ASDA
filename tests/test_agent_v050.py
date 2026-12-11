@@ -132,6 +132,11 @@ def test_natural_language_missing_board_reports_confirmation(tmp_path):
     assert outcome.feedback is not None
     assert any(a.field == "constraints.board_max_mm" for a in outcome.feedback.actions)
 
+    accepted = evaluate_text(text + "，接受默认板框", tmp_path / "requirement-accepted.yaml")
+    assert accepted.decision.status == "selected"
+    assert accepted.plan is not None
+    assert accepted.requirement.board_default_accepted is True
+
 
 def test_natural_language_unsupported_host_blocks(tmp_path):
     text = "做一块 4×4 触觉阵列，ESP32，5V，12 个数字 GPIO，8 路 ADC，预算20元，至少20FPS，建立250us，输出开销4ms，静息电阻18k，按压电阻2k，参考电阻10k，板框45×30mm"
