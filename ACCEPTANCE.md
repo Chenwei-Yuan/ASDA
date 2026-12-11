@@ -73,10 +73,10 @@
 | V041-06 | 决策→DesignPlan | PASS | `pipeline.py` 以选定拓扑和有效需求为唯一输入；校验宿主、GPIO、ADC、供电、Rref、连接器、板框；旧 spec 仅交叉核对；4×4/8×8/16×16 三档一致性均 true |
 | V041-07 | 不一致失败 | PASS | 4×4 需求配 8×8 spec 时 `plan_consistency.ok=false`、退出 1；blocked/conditional/needs_confirmation 不生成 plan、不启动后端 |
 | V041-08 | 离线回归 | PASS | 原有 73 项 + 新增 13 项 = **86 passed**；新增覆盖 GPIO 边界、非对称阵列、灵敏度交叉、非法输入、预算/宿主/缺失参数、未实现拓扑、闭环与失败关闭 |
-| V041-09 | 真实 EDA 闭环 | PASS | `decide-run` 从 4×4 需求直接生成 DesignPlan；`native_cli`：17/17 网、215 走线 / 20 过孔、0 飞线、DRC 0、独立重开 `matches_original=true`；60.7 s；指纹 ASDA 0.4.1 / EDA 4.1.126.e878aa07 |
+| V041-09 | 真实 EDA 闭环 | PASS | `decide-run` 从 4×4 需求直接生成 DesignPlan；`native_cli`：17/17 网、215 走线 / 20 过孔、0 飞线、DRC 0、独立重开 `matches_original=true`；63.5 s；指纹 ASDA 0.4.1 / EDA 4.1.126.e878aa07 |
 | V041-10 | 边界 | PASS | 未启动 E02、未调用付费模型、未打板/下单、未推送 GitHub；私有知识库仍在仓库外 |
 
-证据根目录：`build/v041/`（本地，不随公开仓库发布）。真实 4×4 工程：`build/v041/runs/4x4-decide-v041/tactile-4x4-nano-20261211-133758-15c552ae/`。完整报告见 `02_开发记录/2026-12-11_ASDA_V0.4.1_领域计算修复与决策执行闭环验收报告.md`。
+证据根目录：`build/v041/`（本地，不随公开仓库发布）。真实 4×4 工程：`build/v041/runs/4x4-decide-v041-final/tactile-4x4-nano-20261211-134255-ce7913c1/`。完整报告见 `02_开发记录/2026-12-11_ASDA_V0.4.1_领域计算修复与决策执行闭环验收报告.md`。
 
 ---
 

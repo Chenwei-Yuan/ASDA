@@ -88,7 +88,7 @@ V0.3.0 对照（2026-12-11，同一 `08x08_nano.yaml`）：`native_cli` 271 走�
 
 V0.4.0 决策回归（2026-12-11，已被 V0.4.1 修正）：4×4 选 `cd4051_single`；8×8 选 `cd4051_single`；16×16 选 `cd4051_banked`，当时把 GPIO 算成 9（正确为 10 数字 + 1 ADC = 11 信号引脚），灵敏度单位也少乘 1e3。GPIO 仅 6、3.3 V 宿主、60 FPS 目标三案均明确 `blocked`。
 
-V0.4.1 修正回归（2026-12-11）：4×4 为 2 mux / 6 数字 GPIO + 1 ADC = 7 信号 / 1 连接器 / 168.0 扫描 FPS / 100.5 完整输出 FPS；8×8 为 2 / 7 / 2 / 42.0 / 36.0；16×16 为 4 / 10 数字 + 1 ADC = 11 信号 / 4 / 10.5 / 10.1。静息灵敏度 62.652 mV/kΩ、12.831 codes/kΩ。预算 12 元跨 9–20 元区间时返回 `conditional`，不再 `selected`；9 个数字 GPIO 的 16×16 返回 `blocked`；未知宿主返回 `blocked`；缺失 Rrest/Rpress/Rref 返回 `needs_confirmation`；CD4067/TIA 标 `not_implemented` 且不输出计算值。`decide-run` 从 4×4 需求直接生成 DesignPlan 并跑通 `native_cli`：17/17 网、215 走线 / 20 过孔、0 飞线、DRC 0、独立重开 `matches_original=true`，60.7 s；指纹 ASDA 0.4.1 / EDA 4.1.126.e878aa07。
+V0.4.1 修正回归（2026-12-11）：4×4 为 2 mux / 6 数字 GPIO + 1 ADC = 7 信号 / 1 连接器 / 168.0 扫描 FPS / 100.5 完整输出 FPS；8×8 为 2 / 7 / 2 / 42.0 / 36.0；16×16 为 4 / 10 数字 + 1 ADC = 11 信号 / 4 / 10.5 / 10.1。静息灵敏度 62.652 mV/kΩ、12.831 codes/kΩ。预算 12 元跨 9–20 元区间时返回 `conditional`，不再 `selected`；9 个数字 GPIO 的 16×16 返回 `blocked`；未知宿主返回 `blocked`；缺失 Rrest/Rpress/Rref 返回 `needs_confirmation`；CD4067/TIA 标 `not_implemented` 且不输出计算值。`decide-run` 从 4×4 需求直接生成 DesignPlan 并跑通 `native_cli`：17/17 网、215 走线 / 20 过孔、0 飞线、DRC 0、独立重开 `matches_original=true`，63.5 s；指纹 ASDA 0.4.1 / EDA 4.1.126.e878aa07。
 
 以上是软件与 EDA 工程层面的结果，**不代表实物已打样、电气性能已达标或具备量产能力**。
 
