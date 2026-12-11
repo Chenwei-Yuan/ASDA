@@ -44,6 +44,16 @@ def _read_bytes(path: Path, label: str) -> bytes:
         raise ManufacturingError(f"缺少{label}：{path}：{exc}") from exc
 
 
+def _required_int(mapping: Mapping[str, Any], keys: Sequence[str], label: str) -> int:
+    for key in keys:
+        if key in mapping:
+            value = mapping[key]
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise ManufacturingError(f"{label}的 {key} 必须是非负整数：{value!r}")
+            return value
+    raise ManufacturingError(f"{label}缺少可判定的整数计数：{list(keys)}")
+
+
 def _read_json(path: Path, label: str) -> dict[str, Any]:
     try:
         value = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -104,6 +114,29 @@ def collect_traceability(
     reopen = _read_json(reopen_path, "独立重开路由")
     backend = _read_json(evidence / "backend_fingerprint.json", "后端指纹")
 
+    # 缺失的计数不能被解释成 0：先要求字段存在且为合法非负整数。
+    pins = _required_int(netlist_diff, ("expected_pins",), "逐引脚网表校验")
+    nets = _required_int(netlist_diff, ("expected_nets",), "逐引脚网表校验")
+    drc_total = _required_int(route_drc, ("total", "violations"), "PCB DRC")
+    reopen_drc = reopen.get("drc")
+    if not isinstance(reopen_drc, dict):
+        raise ManufacturingError("独立重开证据缺少 drc 对象")
+    reopen_drc_total = _required_int(reopen_drc, ("total", "violations"), "独立重开 DRC")
+    metrics_raw = route.get("metrics")
+    if not isinstance(metrics_raw, dict):
+        raise ManufacturingError("PCB 布线裁决缺少 metrics 对象")
+    for key in ("trace_count", "via_count", "ratline_count"):
+        _required_int(metrics_raw, (key,), "PCB 布线指标")
+    connectivity = route.get("connectivity")
+    if not isinstance(connectivity, dict) or not isinstance(connectivity.get("ok"), bool):
+        raise ManufacturingError("PCB 布线裁决缺少可判定的 connectivity.ok")
+    for key in ("shorts", "unconnected", "floating_copper"):
+        if not isinstance(connectivity.get(key), list):
+            raise ManufacturingError(f"PCB 连通性缺少 {key} 列表")
+    eda_version = backend.get("eda_version") or backend.get("edaVersion")
+    if not isinstance(eda_version, str) or not eda_version.strip():
+        raise ManufacturingError("后端指纹缺少 EDA 版本")
+
     plan_sha = _sha256(raw["plan.json"])
     trace = TraceabilityEvidence(
         evidence_dir=str(evidence),
@@ -120,14 +153,14 @@ def collect_traceability(
         plan_name=plan_name,
         plan_version=plan_version,
         plan_id=plan_sha[:12],
-        pins=int(netlist_diff.get("expected_pins") or 0),
-        nets=int(netlist_diff.get("expected_nets") or 0),
+        pins=pins,
+        nets=nets,
         pin_checks_ok=bool(netlist_diff.get("ok")) and not netlist_diff.get("errors"),
         route_ok=bool(route.get("ok")),
         connectivity_ok=bool((route.get("connectivity") or {}).get("ok")),
-        drc_total=int(route_drc.get("total") or route_drc.get("violations") or 0),
+        drc_total=drc_total,
         reopen_matches_original=bool(reopen.get("matches_original")),
-        reopen_drc_total=int((reopen.get("drc") or {}).get("total") or 0),
+        reopen_drc_total=reopen_drc_total,
         backend={str(key): value for key, value in backend.items()},
         pcb_metrics={
             "trace_count": (route.get("metrics") or {}).get("trace_count"),

@@ -15,7 +15,7 @@ from arrayboard.manufacturing import (
     read_enet,
     read_protel2,
 )
-from arrayboard.manufacturing.models import ProjectIdentity
+from arrayboard.manufacturing.models import ManufacturingError, ProjectIdentity
 from arrayboard.manufacturing.traceability import collect_traceability, verify_traceability
 
 FIXTURES = Path(__file__).resolve().parent / "test_manufacturing_fixtures"
@@ -124,3 +124,53 @@ def test_traceability_detects_plan_and_pcb_tampering(tmp_path):
         enet=read_enet((FIXTURES / "design.enet").read_bytes()), allowed_roots=[tmp_path],
     )
     assert any(item.code == "MFG-TRACE-003" for item in problems)
+
+
+def _minimal_trace_evidence(tmp_path: Path) -> tuple[Path, Path]:
+    project = copy_project(tmp_path)
+    evidence = tmp_path / "run"
+    evidence.mkdir()
+    shutil.copyfile(FIXTURES / "netlist.net", evidence / "expected.net")
+    shutil.copyfile(FIXTURES / "netlist.net", evidence / "netlist.net")
+    (evidence / "plan.json").write_text(json.dumps({
+        "spec": {"name": "tactile-4x4-nano", "version": "0.5.0"},
+    }), encoding="utf-8")
+    (evidence / "netlist_diff.json").write_text(json.dumps({
+        "ok": True, "expected_nets": 17, "expected_pins": 48, "errors": [],
+    }), encoding="utf-8")
+    (evidence / "pcb_route_verdict.json").write_text(json.dumps({
+        "ok": True,
+        "metrics": {"trace_count": 215, "via_count": 20, "ratline_count": 0},
+        "connectivity": {"ok": True, "single_island_nets": 17, "shorts": [], "unconnected": [], "floating_copper": []},
+    }), encoding="utf-8")
+    (evidence / "pcb_route_drc.json").write_text(json.dumps({"ok": True, "total": 0}), encoding="utf-8")
+    (evidence / "backend_fingerprint.json").write_text(json.dumps({
+        "eda_version": "4.1.126.e878aa07", "bridge_version": "4.1.126.e878aa07",
+    }), encoding="utf-8")
+    (evidence / "reopen").mkdir()
+    (evidence / "reopen" / "pcb_reopen_routing.json").write_text(json.dumps({
+        "matches_original": True, "drc": {"total": 0},
+    }), encoding="utf-8")
+    return evidence, project
+
+
+@pytest.mark.parametrize("mutation", ["drc_total", "ratline", "reopen_drc", "connectivity"])
+def test_traceability_fails_closed_on_missing_evidence(tmp_path, mutation):
+    evidence, project = _minimal_trace_evidence(tmp_path)
+    if mutation == "drc_total":
+        (evidence / "pcb_route_drc.json").write_text(json.dumps({"ok": True}), encoding="utf-8")
+    elif mutation == "ratline":
+        payload = json.loads((evidence / "pcb_route_verdict.json").read_text(encoding="utf-8"))
+        payload["metrics"].pop("ratline_count")
+        (evidence / "pcb_route_verdict.json").write_text(json.dumps(payload), encoding="utf-8")
+    elif mutation == "reopen_drc":
+        payload = json.loads((evidence / "reopen/pcb_reopen_routing.json").read_text(encoding="utf-8"))
+        payload.pop("drc")
+        (evidence / "reopen/pcb_reopen_routing.json").write_text(json.dumps(payload), encoding="utf-8")
+    else:
+        payload = json.loads((evidence / "pcb_route_verdict.json").read_text(encoding="utf-8"))
+        payload["connectivity"].pop("shorts")
+        (evidence / "pcb_route_verdict.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ManufacturingError):
+        collect_traceability(evidence, project, design_name="tactile-4x4-nano", design_version="0.5.0")
