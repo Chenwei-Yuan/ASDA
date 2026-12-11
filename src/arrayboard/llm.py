@@ -209,12 +209,21 @@ class LLMConfig:
     # 真实 provider 只允许经过人工确认的默认 HTTPS 接口与模型前缀。
     # 变更这里必须走代码审查，配置文件的 base_url/model 不能自行扩展。
     CONFIRMED_BASE_URLS = {
-        "openai": "https://api.openai.com/v1",
-        "bailian": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "openai": ("https://api.openai.com/v1",),
+        "bailian": (
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            # E01 已实际使用的华北2（北京）工作空间 OpenAI 兼容端点。
+            # 只放行这个精确地址，不接受任意 {WorkspaceId} 或相似域名。
+            "https://ws-evqs2fjrz8l58ffw.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+        ),
     }
     CONFIRMED_MODEL_PREFIXES = {
         "openai": ("gpt-", "o1", "o3", "o4"),
         "bailian": ("qwen", "qwq"),
+    }
+    # 精确模型白名单：前缀白名单之外，只放行已经人工确认的完整模型名。
+    CONFIRMED_MODELS = {
+        "bailian": ("deepseek-v4.1-flash",),
     }
 
     @classmethod
@@ -298,16 +307,20 @@ class LLMConfig:
         if self.provider != "mock" and not self.base_url.startswith(("http://", "https://")):
             raise LLMConfigError("base_url 必须是 http(s) URL")
         if self.provider != "mock":
-            expected_url = self.CONFIRMED_BASE_URLS.get(self.provider)
-            if not expected_url or self.base_url.rstrip("/") != expected_url:
+            expected_urls = self.CONFIRMED_BASE_URLS.get(self.provider, ())
+            if not expected_urls or self.base_url.rstrip("/") not in expected_urls:
                 raise LLMConfigError(
-                    f"{self.provider} 只允许已确认的 HTTPS 接口 {expected_url!r}；"
+                    f"{self.provider} 只允许已确认的 HTTPS 接口 {expected_urls!r}；"
                     "不得用配置或 extra_body 改接到未确认端点"
                 )
             prefixes = self.CONFIRMED_MODEL_PREFIXES.get(self.provider, ())
-            if not any(self.model.startswith(prefix) for prefix in prefixes):
+            exact_models = self.CONFIRMED_MODELS.get(self.provider, ())
+            if self.model not in exact_models and not any(
+                self.model.startswith(prefix) for prefix in prefixes
+            ):
                 raise LLMConfigError(
-                    f"{self.provider} 只允许已确认的模型前缀 {prefixes}；当前 {self.model!r} 未确认"
+                    f"{self.provider} 只允许已确认的模型前缀 {prefixes} 或精确模型 "
+                    f"{exact_models}；当前 {self.model!r} 未确认"
                 )
         if not self.api_key_env:
             raise LLMConfigError("api_key_env 不能为空")

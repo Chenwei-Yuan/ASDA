@@ -42,7 +42,7 @@ from .llm import (
 from .spec import SpecError
 
 
-BASE_COMMIT = "982b01b"
+BASE_COMMIT = "28f9d6b"
 EXPERIMENT_PROMPT_SUFFIX = """
 
 实验附加规则（只用于 V0.6.0-B 对照）：
@@ -72,6 +72,18 @@ ERROR_OUTCOMES = frozenset({
     OUTCOME_NETWORK_ERROR,
     OUTCOME_BUDGET_ERROR,
     OUTCOME_PARSE_ERROR,
+    OUTCOME_VALIDATION_ERROR,
+    OUTCOME_PLAN_ERROR,
+    OUTCOME_INTERNAL_ERROR,
+})
+
+# 真实实验的停止条件：网络、协议、预算/门禁或工程计划异常都立即停止，
+# 不把失败当成“继续跑完”的普通结果，也不自动重试。
+STOP_OUTCOMES = frozenset({
+    OUTCOME_MODEL_ERROR,
+    OUTCOME_GATE_ERROR,
+    OUTCOME_NETWORK_ERROR,
+    OUTCOME_BUDGET_ERROR,
     OUTCOME_VALIDATION_ERROR,
     OUTCOME_PLAN_ERROR,
     OUTCOME_INTERNAL_ERROR,
@@ -420,6 +432,11 @@ def _write_summary_markdown(path: Path, result: dict[str, Any]) -> None:
         f"> 生成时间：{result['meta']['generated_at']} · 基线：{result['meta']['base_commit']} · "
         f"真实调用：{result['meta']['real_calls']}",
         "",
+        f"> 案例：{result['meta']['completed_cases']}/{result['meta']['planned_cases']}；"
+        f"提前停止：{result['meta']['stopped_early']}"
+        + (f"；停止于 {result['meta']['stop'].get('case_id')}（{result['meta']['stop'].get('outcome')}）"
+           if result['meta'].get('stop') else ""),
+        "",
         f"**注意：{result['meta']['caveat']}**",
         "",
         f"| 指标 | A 规则解析 | {b_label} | 差值（B-A） |",
@@ -497,6 +514,7 @@ def run_experiment(
     mode: str = "mock",
     paid_authorized: bool = False,
     transport: Transport | None = None,
+    case_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     cases_path = Path(cases_path)
     raw_bytes = cases_path.read_bytes()
@@ -521,6 +539,17 @@ def run_experiment(
         if not isinstance(case.get("mock_response"), dict):
             raise LLMProtocolError(f"{cid}: 缺少 mock_response")
         by_id[cid] = case
+
+    if case_ids:
+        requested = [str(item).strip() for item in case_ids if str(item).strip()]
+        missing = [item for item in requested if item not in by_id]
+        if missing:
+            raise LLMProtocolError(f"指定的案例不存在：{missing}")
+        wanted = set(requested)
+        cases = [case for case in cases if case["id"] in wanted]
+        if not cases:
+            raise LLMProtocolError("没有选中任何案例")
+    by_id = {case["id"]: case for case in cases}
 
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -557,11 +586,23 @@ def run_experiment(
             raise LLMProtocolError("LLM 预检未通过，拒绝发起任何请求；见 llm_preflight.json")
 
         config_dir = Path(__file__).resolve().parents[2] / "config"
-        a_rows: list[GroupRun] = []
+        # 规则组完全本地且有确定性，先跑完整组；模型组按顺序执行，遇到
+        # 网络/协议/预算/门禁/计划异常立即停止，保留已完成记录。
+        a_rows: list[GroupRun] = [_run_rules(case, config_dir) for case in cases]
         b_rows: list[GroupRun] = []
+        stopped: dict[str, Any] | None = None
         for case in cases:
-            a_rows.append(_run_rules(case, config_dir))
-            b_rows.append(_run_llm(case, gate, config_dir))
+            row = _run_llm(case, gate, config_dir)
+            b_rows.append(row)
+            if mode == "real" and row.outcome in STOP_OUTCOMES:
+                stopped = {
+                    "case_id": row.case_id,
+                    "outcome": row.outcome,
+                    "error_code": row.error_code,
+                    "error": row.error,
+                    "completed_calls": len(b_rows),
+                }
+                break
 
         a_metrics = _summarize(a_rows, by_id)
         b_metrics = _summarize(b_rows, by_id)
@@ -594,6 +635,14 @@ def run_experiment(
                 "b_mode": mode,
                 "b_is_mock": mode == "mock",
                 "real_calls": real_calls,
+                "planned_cases": len(cases),
+                "completed_cases": len(b_rows),
+                "successful_cases": sum(
+                    1 for row in b_rows if row.outcome not in ERROR_OUTCOMES
+                ),
+                "stopped_early": stopped is not None,
+                "stop": stopped,
+                "case_ids": [case["id"] for case in cases],
                 "mock_is_oracle": mode == "mock",
                 "cases_path": str(cases_path),
                 "cases_sha256": _sha256_bytes(raw_bytes),
@@ -633,8 +682,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", default=str(DEFAULT_OUT))
     parser.add_argument("--config", required=True, help="LLM YAML 配置（不含密钥值）")
     parser.add_argument("--mode", choices=["mock", "real"], default="mock")
+    parser.add_argument(
+        "--case-ids",
+        default=None,
+        help="逗号分隔的案例 ID；用于先跑首个案例再跑剩余案例，避免重复计费",
+    )
     parser.add_argument("--i-know-this-costs-money", action="store_true")
     args = parser.parse_args(argv)
+    case_ids = None
+    if args.case_ids:
+        case_ids = [item.strip() for item in args.case_ids.split(",") if item.strip()]
     try:
         config_raw = yaml.safe_load(Path(args.config).read_text(encoding="utf-8")) or {}
         config = LLMConfig.from_mapping(config_raw)
@@ -644,6 +701,7 @@ def main(argv: list[str] | None = None) -> int:
             config=config,
             mode=args.mode,
             paid_authorized=args.i_know_this_costs_money,
+            case_ids=case_ids,
         )
     except Exception as exc:
         print(f"LLM 实验失败：{getattr(exc, 'code', 'LLM-999')} {exc}", file=sys.stderr)

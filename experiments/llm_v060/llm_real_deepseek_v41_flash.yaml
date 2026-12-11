@@ -1,0 +1,19 @@
+# V0.6.0 首次真实 LLM 对照实验配置（不含任何密钥值）
+# 用户授权：阿里云百炼 deepseek-v4.1-flash，11 个冻结案例，1 轮，累计上限 0.50 元。
+provider: bailian
+model: deepseek-v4.1-flash
+base_url: "https://ws-evqs2fjrz8l58ffw.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+api_key_env: DASHSCOPE_API_KEY
+timeout_s: 120
+max_output_tokens: 2048
+temperature: 0
+budget_yuan: 0.50
+allow_paid: true
+max_retries: 0
+response_format_json: true
+extra_body:
+  enable_thinking: false
+budget_ledger: "D:\\++++资料库\\academic\\os\\#1\\05_竞赛与项目申报\\嘉立创EDA_AI硬件工具赛_2026\\02_开发记录\\证据_2026-12-11_V0.6.0-LLM-REAL\\budget_ledger.json"
+price:
+  input_per_million_cny: 2.0
+  output_per_million_cny: 8.0

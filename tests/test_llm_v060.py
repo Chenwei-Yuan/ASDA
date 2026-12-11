@@ -382,6 +382,114 @@ def test_real_provider_rejects_unconfirmed_model():
         _config(model="arbitrary-model")
 
 
+def test_bailian_deepseek_v41_flash_workspace_endpoint_is_confirmed():
+    config = _config(
+        provider="bailian",
+        model="deepseek-v4.1-flash",
+        base_url=(
+            "https://ws-evqs2fjrz8l58ffw.cn-beijing.maas.aliyuncs.com/"
+            "compatible-mode/v1"
+        ),
+        api_key_env="DASHSCOPE_API_KEY",
+    )
+    assert config.model == "deepseek-v4.1-flash"
+    assert config.base_url.endswith("/compatible-mode/v1")
+
+
+def test_bailian_rejects_unconfirmed_workspace_endpoint_or_model():
+    with pytest.raises(LLMConfigError, match="已确认的 HTTPS 接口"):
+        _config(
+            provider="bailian",
+            model="deepseek-v4.1-flash",
+            base_url=(
+                "https://ws-other.cn-beijing.maas.aliyuncs.com/"
+                "compatible-mode/v1"
+            ),
+        )
+    with pytest.raises(LLMConfigError, match="已确认的模型前缀"):
+        _config(
+            provider="bailian",
+            model="deepseek-v4.1-pro",
+            base_url=(
+                "https://ws-evqs2fjrz8l58ffw.cn-beijing.maas.aliyuncs.com/"
+                "compatible-mode/v1"
+            ),
+        )
+
+
+def test_extra_body_can_disable_thinking_without_overriding_controlled_fields(tmp_path):
+    config = _config(
+        provider="bailian",
+        model="deepseek-v4.1-flash",
+        base_url=(
+            "https://ws-evqs2fjrz8l58ffw.cn-beijing.maas.aliyuncs.com/"
+            "compatible-mode/v1"
+        ),
+        api_key_env="DASHSCOPE_API_KEY",
+        extra_body={"enable_thinking": False},
+    )
+    gate = LLMGate(config, tmp_path, transport=ScriptedTransport({}))
+    try:
+        body = json.loads(gate._request_body("需求", "输出 JSON"))
+        assert body["enable_thinking"] is False
+        assert body["response_format"] == {"type": "json_object"}
+        assert body["model"] == "deepseek-v4.1-flash"
+    finally:
+        gate.close()
+
+
+def test_real_experiment_stops_on_first_protocol_error(tmp_path, monkeypatch):
+    import yaml
+
+    monkeypatch.setenv("V060_TEST_KEY", "not-a-real-key")
+    cases = yaml.safe_load(CASES_PATH.read_text(encoding="utf-8"))["cases"]
+    first = cases[0]
+    transport = ScriptedTransport({first["id"]: first["mock_response"]})
+    result = run_experiment(
+        CASES_PATH,
+        tmp_path,
+        config=_config(
+            allow_paid=True,
+            budget_yuan=1.0,
+            budget_ledger=str(tmp_path / "budget.json"),
+        ),
+        mode="real",
+        paid_authorized=True,
+        transport=transport,
+        case_ids=[first["id"], cases[1]["id"]],
+    )
+    assert result["meta"]["stopped_early"] is True
+    assert result["meta"]["stop"]["case_id"] == cases[1]["id"]
+    assert result["meta"]["completed_cases"] == 2
+    assert result["meta"]["successful_cases"] == 1
+    assert len(transport.calls) == 2
+
+
+def test_case_ids_selects_only_requested_case(tmp_path, monkeypatch):
+    import yaml
+
+    monkeypatch.setenv("V060_TEST_KEY", "not-a-real-key")
+    cases = yaml.safe_load(CASES_PATH.read_text(encoding="utf-8"))["cases"]
+    first = cases[0]
+    transport = ScriptedTransport({first["id"]: first["mock_response"]})
+    result = run_experiment(
+        CASES_PATH,
+        tmp_path,
+        config=_config(
+            allow_paid=True,
+            budget_yuan=1.0,
+            budget_ledger=str(tmp_path / "budget.json"),
+        ),
+        mode="real",
+        paid_authorized=True,
+        transport=transport,
+        case_ids=[first["id"]],
+    )
+    assert result["meta"]["planned_cases"] == 1
+    assert result["meta"]["real_calls"] == 1
+    assert len(transport.calls) == 1
+
+
 def test_network_failure_is_not_counted_as_semantic_block(tmp_path):
     class BrokenTransport(ScriptedTransport):
         def __init__(self):
