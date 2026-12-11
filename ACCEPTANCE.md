@@ -31,7 +31,7 @@
 | V030-03 | 第三方声明 | PASS | `THIRD_PARTY_NOTICES.md`、`third_party.lock.json`；eprj3 2.2.11/MIT/commit 锁定 |
 | V030-04 | 4×4 eprj3 | PASS | 17/17 网、DRC 0、143 走线/10 过孔、76 引脚网表 0 差异、重开 DRC 0；Gerber/BOM/PnP 导出 |
 | V030-05 | 8×8 eprj3 | FAIL（不替换） | 23/25 网，`COL_4`/`COL_2` 未布通；DRC 1 组 Connection Error；重开 192/17/DRC 1 |
-| V030-06 | 8×8 native 对照 | PASS | 271 走线/36 过孔/0 飞线/25 网单岛/DRC 0/重开一致；总耗时 62.5 s |
+| V030-06 | 8×8 native 对照 | PASS | 271 走线/36 过孔/0 飞线/25 网单岛/DRC 0/重开一致；总耗时 63.8 s；指纹 commit `c5f4b2c` |
 | V030-07 | easyeda-agent 兼容性 | BLOCKED（未改生产） | 官方文档要求 V4 4.1.60+，本机 4.1.126；manifest `~3.2.0` 为过时声明；连接器未侧载。离线 solver 6/6 |
 | V030-08 | Benchmark 状态 | PASS | 入口统一为 E01 实跑 FAIL、E02 已备未启动、0 付费 |
 
