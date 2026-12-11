@@ -1,5 +1,7 @@
 # V0.6.1 需求来源校验与离线整改
 
+> 历史文档。V0.6.2 已把“显式字段遗漏直接抛错”改为进入 `pending_fields` / `needs_confirmation`，并补齐双向完整性校验；以 [v062_hard_constraint_guard.md](v062_hard_constraint_guard.md) 为准。
+
 基线：`1ba3f14`（V0.6.0 首次真实 DeepSeek 实验后）。
 
 本轮只改离线代码、测试与文档；不调用付费模型、不重跑真实 EDA、不启动 E02。

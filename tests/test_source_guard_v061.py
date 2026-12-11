@@ -93,11 +93,15 @@ def test_model_cannot_override_explicit_host_capability():
         sanitize_model_mapping(raw, TEXT)
 
 
-def test_explicit_scan_basis_missing_from_model_fails_closed():
+def test_explicit_scan_basis_missing_from_model_becomes_pending():
     raw = _raw()
     raw["constraints"].pop("fps_basis")
-    with pytest.raises(SourceGuardError, match="fps_basis=scan"):
-        sanitize_model_mapping(raw, TEXT)
+    data, audit = sanitize_model_mapping(raw, TEXT)
+    assert "constraints.fps_basis" in audit["pending_fields"]
+    requirement = requirement_from_mapping(
+        data, source="guard-test", pending_fields=audit["pending_fields"]
+    )
+    assert "constraints.fps_basis" in requirement.unconfirmed
 
 
 def test_unknown_model_fields_are_recorded_as_fabricated():

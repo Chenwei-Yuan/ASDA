@@ -2,6 +2,8 @@
 
 2026-12-11｜基线 `982b01b`（V0.5.0-J1）｜分支 `feature/v0.6.0-llm-evaluation`
 
+> 历史实验准备文档。V0.6.2 起新增 `needs_confirmation` 独立结果，语义阻断分母收紧为严格预期 `blocked` 案例；本文件中的旧 Mock 数字仅代表当时口径，最新口径见 [v062_hard_constraint_guard.md](v062_hard_constraint_guard.md)。
+
 ## 1. 结论
 
 本轮完成的是**实验准备与离线验证**，不是真实 LLM 增益结论。

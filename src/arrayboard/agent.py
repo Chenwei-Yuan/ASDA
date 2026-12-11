@@ -24,7 +24,13 @@ from .domain.pipeline import PlanConsistency, build_plan_from_decision
 from .domain.requirements import Requirement, requirement_from_mapping
 from .llm import LLMConfigError, LLMGate, LLMPaidCallNotAuthorized
 from .planner import DesignPlan
-from .source_guard import SourceGuardError, preflight, sanitize_model_mapping
+from .source_guard import (
+    SourceGuardError,
+    explicit_text_claims,
+    missing_explicit_fields,
+    preflight,
+    sanitize_model_mapping,
+)
 from .spec import DesignSpec, SpecError, load_spec
 
 SYSTEM_PROMPT = """你是柔性触觉阵列读出板的设计规格解析器。
@@ -247,6 +253,26 @@ def parse_requirement_rules(text: str) -> dict[str, Any]:
     if "按扫描" in text and ("验收" in text or "FPS" in text or "帧率" in text):
         constraints["fps_basis"] = "scan"
 
+    # 用同一套确定性 claims 补齐规则正则没覆盖的同义写法（例如
+    # “5V”省略“供电”、“外形”代替“板框”）。这里只写用户原文明确
+    # 说出的字段，不产生领域默认值。
+    data_for_claims: dict[str, Any] = {
+        "array": array,
+        "host": host,
+        "constraints": constraints,
+    }
+    for path, value in explicit_text_claims(text)["values"].items():
+        if path in {
+            "array.rows", "array.cols", "host.adc_bits",
+            "host.gpio_available", "host.adc_channels",
+        } and isinstance(value, float) and value.is_integer():
+            value = int(value)
+        parts = path.split(".")
+        current: Any = data_for_claims
+        for part in parts[:-1]:
+            current = current.setdefault(part, {})
+        current[parts[-1]] = value
+
     slug = f"nl-{rows}x{cols}-{board_name}"
     return {
         "name": slug,
@@ -360,13 +386,22 @@ def requirement_from_text(
             data, _audit = sanitize_model_mapping(data, text)
         except SourceGuardError as exc:
             raise DomainError(str(exc)) from exc
+        if llm_sink is not None:
+            llm_sink["source_audit"] = _audit
+        pending = tuple(_audit.get("pending_fields", ()))
+    else:
+        # 规则解析同样做双向完整性检查：原文明确但规则没抽到的字段，
+        # 不用领域默认值冒充通过，而是进入待确认。
+        pending = tuple(missing_explicit_fields(data, text))
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(
         yaml.safe_dump(data, allow_unicode=True, sort_keys=False),
         encoding="utf-8",
     )
-    return requirement_from_mapping(data, source=str(out_path))
+    return requirement_from_mapping(
+        data, source=str(out_path), pending_fields=pending
+    )
 
 
 @dataclass

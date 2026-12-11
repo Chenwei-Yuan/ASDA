@@ -61,6 +61,9 @@ class Requirement:
     host_issues: tuple[str, ...] = ()
     parameter_sources: dict[str, str] = field(default_factory=dict)
     unconfirmed: tuple[str, ...] = ()
+    # 原文明确、但模型抽取遗漏的字段。与 unconfirmed 分开保存，便于报告
+    # 区分“领域默认值待确认”和“显式约束遗漏”。
+    pending_fields: tuple[str, ...] = ()
     priorities: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_PRIORITIES))
 
     @property
@@ -153,10 +156,24 @@ def load_requirement(path: str | Path) -> Requirement:
     return requirement_from_mapping(raw, source=str(path))
 
 
-def requirement_from_mapping(raw: Any, *, source: str = "<mapping>") -> Requirement:
-    """唯一的需求校验入口：YAML 文件与自然语言抽取都走这里，不另开第二套规则。"""
+def requirement_from_mapping(
+    raw: Any,
+    *,
+    source: str = "<mapping>",
+    pending_fields: tuple[str, ...] | list[str] = (),
+) -> Requirement:
+    """唯一的需求校验入口：YAML 文件与自然语言抽取都走这里，不另开第二套规则。
+
+    ``pending_fields`` 只由来源校验模块提供，表示“原文明确但模型遗漏”的字段。
+    这些字段不会被默认值静默补齐，而是并入 ``unconfirmed``，让决策进入
+    ``needs_confirmation``，不得生成 DesignPlan。
+    """
     if not isinstance(raw, dict):
         raise DomainError(f"需求顶层必须是映射（来源：{source}）")
+
+    extra_pending = tuple(sorted({
+        str(item).strip() for item in (pending_fields or ()) if str(item).strip()
+    }))
 
     array = raw.get("array")
     host = raw.get("host")
@@ -342,7 +359,10 @@ def requirement_from_mapping(raw: Any, *, source: str = "<mapping>") -> Requirem
 
     host_issues: list[str] = []
     if profile is None:
-        host_issues.append(f"宿主 {board!r} 不在 config/hosts.yaml 的支持列表")
+        # 如果只是模型漏掉了用户明确说过的宿主，不把 unknown 当成
+        # unsupported_host；由 pending_fields 进入待确认。
+        if "host.board" not in extra_pending:
+            host_issues.append(f"宿主 {board!r} 不在 config/hosts.yaml 的支持列表")
     else:
         if adc_bits > int(profile.get("adc_bits", adc_bits)):
             host_issues.append(f"需求 {adc_bits} bit ADC 超过宿主 {board} 的 {profile.get('adc_bits')} bit")
@@ -367,13 +387,19 @@ def requirement_from_mapping(raw: Any, *, source: str = "<mapping>") -> Requirem
     # 不在这里整体短路，以便决策仍能给出各拓扑的确定性数值。
     deferred_pending = {"constraints.board_max_mm", "constraints.output_overhead_ms"}
     unconfirmed = tuple(
-        sorted(k for k, v in sources.items() if v == "unconfirmed" and k not in deferred_pending)
+        sorted(
+            {
+                key for key, value in sources.items()
+                if value == "unconfirmed" and key not in deferred_pending
+            }
+            | set(extra_pending)
+        )
     )
     host_valid = not host_issues and not any(
         name in {"host.supply_v", "host.logic_v", "host.adc_bits", "host.adc_vref",
                  "host.gpio_available", "host.adc_channels"} and src == "unconfirmed"
         for name, src in sources.items()
-    )
+    ) and not any(name.startswith("host.") for name in extra_pending)
 
     raw_priorities = raw.get("priorities") or {}
     if not isinstance(raw_priorities, dict):
@@ -421,5 +447,6 @@ def requirement_from_mapping(raw: Any, *, source: str = "<mapping>") -> Requirem
         host_issues=tuple(host_issues),
         parameter_sources=sources,
         unconfirmed=unconfirmed,
+        pending_fields=extra_pending,
         priorities=priorities,
     )

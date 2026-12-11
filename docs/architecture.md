@@ -115,7 +115,7 @@ PowerShell 7 从 EDA CLI 的原始标准输出文件按 UTF-8 读取 JSON。调�
         → feedback.py（用户显式 overrides，最多 2 次）
 ```
 
-- `agent.py` 保留旧 `parse_text_rules` / `spec_from_text`，新增 `parse_requirement_rules`、`requirement_from_text`、`evaluate_text`。LLM 只抽取用户明确说出的字段，不补造电阻、成本、帧率、板框或宿主能力。
+- `agent.py` 保留旧 `parse_text_rules` / `spec_from_text`，新增 `parse_requirement_rules`、`requirement_from_text`、`evaluate_text`。LLM 只抽取用户明确说出的字段，不补造电阻、成本、帧率、板框或宿主能力。`source_guard.py` 双向核对原文显式字段：补造剔除、遗漏转待确认、写错或原文冲突失败关闭。
 - `requirements.py` 统一 `requirement_from_mapping` 校验入口；`constraints.board_max_mm` 缺失时标 `unconfirmed`，只有 `accept_default_board: true` 才使用 50×35 mm；`output_overhead_ms` 缺失且存在 `min_fps` 时同样 `unconfirmed`。
 - `electrical.py` 的 `pending_reasons` 区分 `hard_failure`、`conditional`、`pending`；板框/输出开销属于工程可执行性前置条件，由候选逐项暴露，不整体短路决策。
 - `decision.py` 的 `needs_confirmation` 汇总所有候选 pending；未知宿主优先 `blocked`；评分使用 `digital_gpio_needed` 与完整 `output_fps`，`fps_basis=scan` 时才使用 `scan_fps`，`score_inputs` 保留审计字段。

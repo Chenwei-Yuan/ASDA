@@ -555,8 +555,13 @@ def test_network_failure_is_not_counted_as_semantic_block(tmp_path):
     assert b["network_errors"] == expected_calls
     assert b["error_cases"] == expected_calls
     assert b["outcomes"].get(OUTCOME_NETWORK_ERROR) == expected_calls
-    assert b["outcomes"].get("semantic_block") == b["cases"] - expected_calls
-    assert b["blocking_accuracy"] < 1.0
+    assert b["error_cases"] == expected_calls
+    assert b["outcomes"].get("semantic_block") == 3
+    assert b["blocking_cases"] == 3
+    assert b["blocked_correct"] == 3
+    assert b["confirmation_cases"] == 3
+    assert b["confirmation_correct"] == 0
+    assert b["pending_cases"] == 0
 
 
 def test_model_parse_error_is_not_counted_as_semantic_block(tmp_path):
@@ -579,8 +584,12 @@ def test_model_parse_error_is_not_counted_as_semantic_block(tmp_path):
     assert b["model_errors"] == expected_calls
     assert b["error_cases"] == expected_calls
     assert b["outcomes"].get("model_error") == expected_calls
-    assert b["outcomes"].get("semantic_block") == b["cases"] - expected_calls
-    assert b["blocking_accuracy"] < 1.0
+    assert b["outcomes"].get("semantic_block") == 3
+    assert b["blocking_cases"] == 3
+    assert b["blocked_correct"] == 3
+    assert b["confirmation_cases"] == 3
+    assert b["confirmation_correct"] == 0
+    assert b["pending_cases"] == 0
 
 
 def test_budget_exhaustion_is_not_counted_as_semantic_block(tmp_path):
@@ -600,5 +609,9 @@ def test_budget_exhaustion_is_not_counted_as_semantic_block(tmp_path):
     assert b["budget_errors"] == expected_calls
     assert b["error_cases"] == expected_calls
     assert b["outcomes"].get(OUTCOME_BUDGET_ERROR) == expected_calls
-    assert b["outcomes"].get("semantic_block") == b["cases"] - expected_calls
-    assert b["blocking_accuracy"] < 1.0
+    assert b["outcomes"].get("semantic_block") == 3
+    assert b["blocking_cases"] == 3
+    assert b["blocked_correct"] == 3
+    assert b["confirmation_cases"] == 3
+    assert b["confirmation_correct"] == 0
+    assert b["pending_cases"] == 0

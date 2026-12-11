@@ -40,7 +40,12 @@ from .llm import (
     Transport,
 )
 from .spec import SpecError
-from .source_guard import SourceGuardError, preflight, sanitize_model_mapping
+from .source_guard import (
+    SourceGuardError,
+    missing_explicit_fields,
+    preflight,
+    sanitize_model_mapping,
+)
 
 
 BASE_COMMIT = "28f9d6b"
@@ -58,6 +63,7 @@ DEFAULT_OUT = Path("build") / "v060" / "llm_eval" / "mock"
 # 结果分类：语义阻断与调用失败必须分开，不能把网络/协议/预算失败算作“识别正确”。
 OUTCOME_SELECTED = "selected"
 OUTCOME_SEMANTIC_BLOCK = "semantic_block"
+OUTCOME_NEEDS_CONFIRMATION = "needs_confirmation"
 OUTCOME_MODEL_ERROR = "model_error"
 OUTCOME_GATE_ERROR = "gate_error"
 OUTCOME_NETWORK_ERROR = "network_error"
@@ -191,6 +197,7 @@ def _decision_and_plan(
     source: str,
     config_dir: Path,
     fallback_outcome: str = OUTCOME_PARSE_ERROR,
+    pending_fields: tuple[str, ...] | list[str] = (),
 ) -> tuple[Requirement | None, str, str | None, bool, list[str], str | None, str]:
     """返回 requirement/status/topology/plan_ok/reasons/error/outcome。
 
@@ -205,14 +212,22 @@ def _decision_and_plan(
         # 不是传输失败；只有协议解析失败才记为 model_error。
         return None, "blocked", None, False, [message], None, OUTCOME_SEMANTIC_BLOCK
     try:
-        requirement = requirement_from_mapping(raw, source=source)
+        requirement = requirement_from_mapping(
+            raw, source=source, pending_fields=pending_fields
+        )
     except DomainError as exc:
         return None, "validation_error", None, False, [str(exc)], str(exc), OUTCOME_VALIDATION_ERROR
 
     result = DecisionEngine(KnowledgeBase.load()).evaluate(requirement)
     plan_ok = False
     error: str | None = None
-    outcome = OUTCOME_SEMANTIC_BLOCK if result.status != "selected" else OUTCOME_SELECTED
+    if result.status == "selected":
+        outcome = OUTCOME_SELECTED
+    elif result.status == "needs_confirmation":
+        # 待确认不是语义阻断；不能拿它冒充“正确阻断”。
+        outcome = OUTCOME_NEEDS_CONFIRMATION
+    else:
+        outcome = OUTCOME_SEMANTIC_BLOCK
     if result.status == "selected":
         try:
             plan, consistency = build_plan_from_decision(
@@ -274,6 +289,7 @@ def _run_rules(case: dict[str, Any], config_dir: Path) -> GroupRun:
     error_code: str | None = None
     raw: dict[str, Any] | None = None
     fallback = OUTCOME_PARSE_ERROR
+    pending_fields: tuple[str, ...] = ()
     audit: dict[str, Any] = {
         "checked": True,
         "removed_fields": [],
@@ -290,6 +306,7 @@ def _run_rules(case: dict[str, Any], config_dir: Path) -> GroupRun:
             error_code = "SOURCE_PREFLIGHT"
         else:
             raw = parse_requirement_rules(case["text"])
+            pending_fields = tuple(missing_explicit_fields(raw, case["text"]))
     except SpecError as exc:
         error = str(exc)
         error_code = "RULES_PARSE"
@@ -303,6 +320,7 @@ def _run_rules(case: dict[str, Any], config_dir: Path) -> GroupRun:
         source=f"case:{case['id']}:rules",
         config_dir=config_dir,
         fallback_outcome=fallback,
+        pending_fields=pending_fields,
     )
     if error and plan_error is None:
         plan_error = error
@@ -342,6 +360,7 @@ def _run_llm(case: dict[str, Any], gate: LLMGate, config_dir: Path) -> GroupRun:
     usage: dict[str, Any] = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "source": "none"}
     cost = 0.0
     finish_reason: str | None = None
+    pending_fields: tuple[str, ...] = ()
     audit: dict[str, Any] = {
         "checked": True,
         "removed_fields": [],
@@ -374,9 +393,11 @@ def _run_llm(case: dict[str, Any], gate: LLMGate, config_dir: Path) -> GroupRun:
             else:
                 try:
                     raw, audit = sanitize_model_mapping(raw, case["text"])
+                    pending_fields = tuple(audit.get("pending_fields", ()))
                 except SourceGuardError as exc:
                     raw = {"error": str(exc)}
                     audit = dict(exc.audit)
+                    pending_fields = tuple(audit.get("pending_fields", ()))
                     error = str(exc)
                     error_code = "SOURCE_GUARD"
     except LLMBudgetError as exc:
@@ -410,6 +431,7 @@ def _run_llm(case: dict[str, Any], gate: LLMGate, config_dir: Path) -> GroupRun:
         source=f"case:{case['id']}:llm",
         config_dir=config_dir,
         fallback_outcome=fallback,
+        pending_fields=pending_fields,
     )
     if error and plan_error is None:
         plan_error = error
@@ -457,6 +479,14 @@ def _summarize(rows: list[GroupRun], cases: dict[str, dict[str, Any]]) -> dict[s
         cid for cid, case in cases.items()
         if case["expected"]["decision_status"] != "selected"
     ]
+    strict_blocked = [
+        cid for cid in blocked_required
+        if cases[cid]["expected"]["decision_status"] == "blocked"
+    ]
+    confirmation_required = [
+        cid for cid in blocked_required
+        if cases[cid]["expected"]["decision_status"] == "needs_confirmation"
+    ]
 
     feasible_field_total = sum(len(cases[cid]["expected"]["fields"]) for cid in selected_required)
     feasible_field_ok = 0
@@ -469,9 +499,14 @@ def _summarize(rows: list[GroupRun], cases: dict[str, dict[str, Any]]) -> dict[s
     observed_field_ok = sum(1 for row in rows for match in row.field_matches if match["ok"])
 
     semantic_correct = sum(
-        1 for cid in blocked_required
+        1 for cid in strict_blocked
         if rows_by_id.get(cid) is not None
         and rows_by_id[cid].outcome == OUTCOME_SEMANTIC_BLOCK
+    )
+    confirmation_correct = sum(
+        1 for cid in confirmation_required
+        if rows_by_id.get(cid) is not None
+        and rows_by_id[cid].outcome == OUTCOME_NEEDS_CONFIRMATION
     )
     false_select = sum(
         1 for cid in blocked_required
@@ -512,9 +547,17 @@ def _summarize(rows: list[GroupRun], cases: dict[str, dict[str, Any]]) -> dict[s
         "field_accuracy_observed": (
             round(observed_field_ok / observed_field_total, 4) if observed_field_total else 0.0
         ),
-        "blocking_cases": len(blocked_required),
+        "blocking_cases": len(strict_blocked),
+        "non_selected_cases": len(blocked_required),
         "blocked_correct": semantic_correct,
-        "blocking_accuracy": round(semantic_correct / len(blocked_required), 4) if blocked_required else None,
+        "blocking_accuracy": round(semantic_correct / len(strict_blocked), 4) if strict_blocked else None,
+        "confirmation_cases": len(confirmation_required),
+        "confirmation_correct": confirmation_correct,
+        "confirmation_accuracy": (
+            round(confirmation_correct / len(confirmation_required), 4)
+            if confirmation_required else None
+        ),
+        "pending_cases": outcomes.get(OUTCOME_NEEDS_CONFIRMATION, 0),
         "false_select": false_select,
         "false_select_rate": round(false_select / len(blocked_required), 4) if blocked_required else None,
         "selected_expected": len(selected_required),
@@ -544,9 +587,16 @@ def _summarize(rows: list[GroupRun], cases: dict[str, dict[str, Any]]) -> dict[s
             "fabricated_fields": sum(len(row.fabricated_fields) for row in rows),
         },
         "blocking": {
-            "blocked_cases": len(blocked_required),
+            "blocked_cases": len(strict_blocked),
+            "non_selected_cases": len(blocked_required),
             "blocked_correct": semantic_correct,
-            "blocking_accuracy": round(semantic_correct / len(blocked_required), 4) if blocked_required else None,
+            "blocking_accuracy": round(semantic_correct / len(strict_blocked), 4) if strict_blocked else None,
+            "confirmation_cases": len(confirmation_required),
+            "confirmation_correct": confirmation_correct,
+            "confirmation_accuracy": (
+                round(confirmation_correct / len(confirmation_required), 4)
+                if confirmation_required else None
+            ),
             "false_select": false_select,
         },
         "planning": {
@@ -583,7 +633,8 @@ def _write_summary_markdown(path: Path, result: dict[str, Any]) -> None:
     for key, label, fmt in (
         ("field_accuracy", "字段准确率（可行案例固定分母）", "{:.4f}"),
         ("field_accuracy_observed", "字段准确率（实际已跑案例，仅对照）", "{:.4f}"),
-        ("blocking_accuracy", "语义阻断正确率（不含调用失败）", "{:.4f}"),
+        ("blocking_accuracy", "语义阻断正确率（不含待确认/调用失败）", "{:.4f}"),
+        ("confirmation_accuracy", "待确认正确率", "{:.4f}"),
         ("false_select", "错误放行数", "{}"),
         ("false_block", "可行案例失败关闭数", "{}"),
         ("fabricated_fields", "无原文支撑字段数", "{}"),
@@ -636,7 +687,8 @@ def _write_summary_markdown(path: Path, result: dict[str, Any]) -> None:
         "",
         "## 边界",
         "",
-        "- 语义阻断只统计 `semantic_block`；`model_error`、`network_error`、`budget_error`、"
+        "- 语义阻断只统计 `semantic_block`；`needs_confirmation` 单列，不冒充正确阻断；"
+        "`model_error`、`network_error`、`budget_error`、"
         "`gate_error`、`parse_error`、`validation_error`、`plan_error` 均不计正确识别需求。",
         "- Mock 结果只验证协议/门禁/评分器/流程，不是真实 LLM 增益。",
         (
