@@ -456,8 +456,6 @@ def read_bom(data: bytes, filename: str = "bom.csv") -> BomTable:
         title = _project_title(rows[:header_index], rows[header_index + 1:])
         if not parsed:
             problems.append("BOM 表头之后没有有效器件行")
-        if not title:
-            problems.append("BOM 未记录 Project Title")
         return BomTable(
             rows=tuple(parsed), columns=columns, header_row=header_index, sheet=sheet,
             project_title=title, totals_quantity=totals, problems=tuple(problems),
@@ -720,7 +718,9 @@ class NetlistModel:
         return grouped
 
 
-_PROTEL_TOKEN = re.compile(r"^([A-Za-z][A-Za-z0-9_]*)-(\d+)\s*$")
+_PROTEL_TOKEN = re.compile(
+    r"^([A-Za-z][A-Za-z0-9_]*)-(\d+)(?:\s+\S.*)?\s*$"
+)
 
 
 def read_protel2(data: bytes) -> NetlistModel:

@@ -542,6 +542,69 @@ class LcedaBackend:
 
         return self._finish(plan, directory, artifacts, netlist, drc, format_report, errors, notes, log, start)
 
+    def manufacturing_export(
+        self, manifest: Path, *, page_source: str | None = None,
+        file_base: str = "ASDA_V050", timeout: int = 300,
+        log: list[dict] | None = None,
+    ) -> dict[str, Any]:
+        """打开已归档工程，在真实 PCB 文档上调用制造导出脚本。
+
+        只返回 EDA 客户端给出的原始字节（base64），不在 JS 内计算哈希；
+        制造验收由 Python 侧对事实文件复算。
+        """
+        manifest = manifest.resolve()
+        errors: list[str] = []
+        session = None
+        log = log if log is not None else []
+        try:
+            environment = self.doctor(log)
+            if not environment["ok"]:
+                raise LcedaError(environment["error"])
+            opened = self._exec(
+                ["open", "--path", str(manifest), "--headless", str(self.headless).lower()],
+                log, "open_archive_mfg", timeout=30,
+            )
+            session = opened.get("sessionId")
+            if not session:
+                raise LcedaError("制造导出未取得 EDA 会话")
+            request = archive_target(manifest, page_source)
+            if self.with_pcb:
+                request.update(pcb.archive_pcb(manifest, request["schematicId"]))
+            with TemporaryDirectory(prefix="arrayboard-mfg-", ignore_cleanup_errors=True) as temp_dir:
+                temp = Path(temp_dir)
+                checkpoint = self._invoke(session, temp, "reopen", request, log, timeout=60)
+                if checkpoint.get("ok") is not True:
+                    raise LcedaError(f"制造导出前工程重开未就绪：{checkpoint.get('stage', 'unknown')}")
+                request["projectId"] = checkpoint["projectId"]
+                if self.with_pcb and request.get("pcbId"):
+                    pcb_result = self._invoke(session, temp, "pcb", {
+                        "target": request, "phase": "reopen",
+                    }, log, timeout=90)
+                    data = {
+                        "_pcb_stage": pcb_result.get("stage"),
+                        "_pcb_errors": list(pcb_result.get("errors") or []),
+                    }
+                else:
+                    data = {}
+                exported = self._invoke(
+                    session, temp, "mfg_export_all", {"fileBase": file_base}, log,
+                    timeout=timeout,
+                )
+                data = {**data, **dict(exported or {})}
+        except (OSError, LcedaError, KeyError, ValueError) as exc:
+            errors.append(str(exc))
+            data = {}
+        finally:
+            if session:
+                try:
+                    self._exec(["session", "close", "--session", session, "--destroy"], log, "close_mfg")
+                except LcedaError as exc:
+                    errors.append(str(exc))
+        data = dict(data or {})
+        data["errors"] = [*errors, *list(data.get("errors") or [])]
+        data["ok"] = not data["errors"]
+        return data
+
     def reopen(
         self, plan: DesignPlan, manifest: Path, *,
         output_root: str | Path | None = None, page_source: str | None = None,

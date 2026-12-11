@@ -49,6 +49,7 @@ from .models import (
     compact_json,
 )
 from .package import build_package, finalize_acceptance, verify_package
+from .traceability import verify_traceability
 
 _IDENTITY_FILE = "project_identity.json"
 _FINGERPRINT_SUFFIXES = {".eprj3", ".esch2", ".epcb2", ".epan2"}
@@ -221,6 +222,29 @@ class ManufacturingExporter:
         protel = self._parse("netlist", artifacts, problems, read_protel2)
         enet = self._parse("enet", artifacts, problems, read_enet)
 
+        trace_diagnostics: list[Diagnostic] = []
+        if self.policy.traceability is not None:
+            try:
+                trace_diagnostics = list(verify_traceability(
+                    self.policy.traceability,
+                    policy=self.policy,
+                    project_dir=project,
+                    identity=identity_before,
+                    artifacts=artifacts,
+                    protel=protel,
+                    enet=enet,
+                    allowed_roots=self.allowed_project_roots,
+                ))
+            except Exception as exc:
+                trace_diagnostics.append(Diagnostic(
+                    "MFG-TRACE-001", f"制造溯源复核失败：{exc}",
+                    detail={"error": str(exc)},
+                ))
+        elif self.policy.require_traceability:
+            trace_diagnostics.append(Diagnostic(
+                "MFG-TRACE-001", "制造策略要求本次运行溯源，但未提供 TraceabilityEvidence",
+            ))
+
         identity_after = self._identity(project)
         context = CheckContext(
             policy=self.policy,
@@ -234,6 +258,8 @@ class ManufacturingExporter:
             pnp=pnp,
             protel=protel,
             enet=enet,
+            traceability=self.policy.traceability,
+            traceability_diagnostics=tuple(trace_diagnostics),
         )
         acceptance = evaluate(context)
         for diagnostic in problems:
@@ -244,6 +270,7 @@ class ManufacturingExporter:
                 output_root=self.output_root, policy=self.policy, identity=identity_before,
                 provider=self.provider.name, artifacts=[(kind, filenames[kind], data) for kind, data in artifacts.items()],
                 acceptance=acceptance, archive=archive, now=now,
+                traceability=self.policy.traceability.to_dict() if self.policy.traceability else None,
             )
         except (OSError, ValueError, ManufacturingError) as exc:
             return self._failure(
@@ -255,7 +282,9 @@ class ManufacturingExporter:
         finalize_acceptance(acceptance=acceptance, integrity=integrity, context=context)
         blocked = not acceptance.checks_ok or not integrity.ok
         self._write_acceptance(package.directory, acceptance, identity_before, integrity,
-                               provider=self.provider.name, blocked=blocked)
+                               provider=self.provider.name, blocked=blocked,
+                               package_sha256=package.package_sha256,
+                               traceability=self.policy.traceability.to_dict() if self.policy.traceability else None)
         elapsed = round(perf_counter() - started, 3)
         ok = not blocked
         return ManufacturingResult(
@@ -277,6 +306,7 @@ class ManufacturingExporter:
             elapsed_s=elapsed,
             acceptance_path=str(package.directory / "acceptance.json"),
             verification_path=str(package.directory / "verification.json"),
+            traceability=self.policy.traceability.to_dict() if self.policy.traceability else None,
         )
 
     # ------------------------------------------------------------- 人工放行
@@ -285,6 +315,11 @@ class ManufacturingExporter:
     ) -> ReleaseDecision:
         """人工放行。不满足条件时只返回拒绝原因，不写任何放行文件。"""
         diagnostics: list[Diagnostic] = []
+        if self.policy.pending_human_release:
+            return ReleaseDecision(
+                False,
+                "本轮仅生成待人工审核包，不提供程序化放行；请人工核对后走独立签核流程",
+            )
         if not result.release_ready or not result.output_dir:
             return ReleaseDecision(False, "制造包未通过验收，不能放行")
         actor = authorization.authorized_by.strip()
@@ -447,16 +482,24 @@ class ManufacturingExporter:
     def _write_acceptance(
         self, directory: Path, acceptance: Acceptance, identity: ProjectIdentity,
         integrity, *, provider: str, blocked: bool,
+        package_sha256: str | None = None,
+        traceability: Mapping[str, Any] | None = None,
     ) -> None:
+        release_status = "blocked" if blocked else (
+            "pending_human_review" if self.policy.pending_human_release else "release_ready"
+        )
         payload = {
             "schema": "asda.manufacturing.acceptance/1",
             "export_ok": True,
             "checks_ok": acceptance.checks_ok,
             "release_ready": acceptance.checks_ok and integrity.ok,
             "released": False,
+            "release_status": release_status,
             "provider": provider,
             "project": identity.to_dict(),
             "policy": self.policy.to_dict(),
+            "package_sha256": package_sha256,
+            "traceability": traceability,
             **acceptance.to_dict(),
             "verification": {
                 "ok": integrity.ok,
@@ -470,6 +513,15 @@ class ManufacturingExporter:
             marker.write_text("制造验收未通过，禁止移交生产。原因见 acceptance.json。\n", encoding="utf-8")
         elif marker.exists():
             marker.unlink()
+        pending = directory / "PENDING_HUMAN_RELEASE.txt"
+        if not blocked and self.policy.pending_human_release:
+            pending.write_text(
+                "本包已通过文件级验收，但尚未取得人工放行。\n"
+                "不得据此直接投产；请人工核对 acceptance.json、traceability 与原始工程后独立签核。\n",
+                encoding="utf-8",
+            )
+        elif pending.exists():
+            pending.unlink()
 
 
 def _inside(child: Path, parent: Path) -> bool:

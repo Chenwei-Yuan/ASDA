@@ -103,6 +103,7 @@ def build_package(
     archive: GerberArchive | None = None,
     now: datetime | None = None,
     source_date_epoch: int | None = None,
+    traceability: Mapping[str, Any] | None = None,
 ) -> PackageResult:
     output_root.mkdir(parents=True, exist_ok=True)
     stamp = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -169,6 +170,7 @@ def build_package(
             "provider": provider,
             "policy": policy.to_dict(),
             "project": identity.to_dict(),
+            "traceability": traceability,
             "artifacts": [record.to_dict() for record in records],
             "precheck": {
                 "ok": acceptance.checks_ok,
@@ -214,14 +216,22 @@ def build_package(
         verification_path.write_text(compact_json(verification) + "\n", encoding="utf-8")
 
         acceptance_path = root / "acceptance.json"
+        checks_ok = acceptance.checks_ok and verification["ok"]
+        release_status = "blocked" if not checks_ok else (
+            "pending_human_review" if policy.pending_human_release else "release_ready"
+        )
         acceptance_path.write_text(compact_json({
             "schema": "asda.manufacturing.acceptance/1",
             "export_ok": True,
             "checks_ok": acceptance.checks_ok,
-            "release_ready": acceptance.checks_ok and verification["ok"],
+            "release_ready": checks_ok,
+            "released": False,
+            "release_status": release_status,
             "provider": provider,
             "project": identity.to_dict(),
             "policy": policy.to_dict(),
+            "package_sha256": package_sha,
+            "traceability": traceability,
             **acceptance.to_dict(),
             "verification": {
                 "ok": verification["ok"],
@@ -230,9 +240,15 @@ def build_package(
                 "hash_ok": verification["hash_ok"],
             },
         }) + "\n", encoding="utf-8")
-        if not (acceptance.checks_ok and verification["ok"]):
+        if not checks_ok:
             (root / "BLOCKED.txt").write_text(
                 "制造验收未通过，禁止移交生产。原因见 acceptance.json。\n", encoding="utf-8",
+            )
+        elif policy.pending_human_release:
+            (root / "PENDING_HUMAN_RELEASE.txt").write_text(
+                "本包已通过文件级验收，但尚未取得人工放行。\n"
+                "不得据此直接投产；请人工核对 acceptance.json、traceability 与原始工程后独立签核。\n",
+                encoding="utf-8",
             )
 
         final = output_root / final_name

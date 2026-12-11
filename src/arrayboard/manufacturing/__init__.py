@@ -69,9 +69,11 @@ from .models import (
     ReleaseAuthorization,
     ReleaseDecision,
     Severity,
+    TraceabilityEvidence,
 )
 from .package import IntegrityReport, PackageResult, build_package, verify_package
 from .review import ReviewFinding, ReviewResult, SchematicReviewAdapter, blocking_findings
+from .traceability import collect_traceability, verify_traceability
 
 __all__ = [
     "Acceptance",
@@ -102,8 +104,10 @@ __all__ = [
     "SchematicReviewAdapter",
     "Severity",
     "StaticProvider",
+    "TraceabilityEvidence",
     "blocking_findings",
     "build_package",
+    "collect_traceability",
     "compare_netlists",
     "failing_provider",
     "read_bom",
@@ -114,4 +118,5 @@ __all__ = [
     "read_protel2",
     "stamp_project_identity",
     "verify_package",
+    "verify_traceability",
 ]

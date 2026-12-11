@@ -9,6 +9,7 @@ from time import perf_counter
 from pathlib import Path
 
 from .agent import evaluate_text, spec_from_text
+from . import __version__
 from .backend import RunResult
 from .domain.decision import DecisionEngine
 from .domain.feedback import build_feedback
@@ -17,6 +18,14 @@ from .domain.pipeline import build_plan_from_decision
 from .domain.requirements import load_requirement
 from .execution import NativeCliBackend
 from .lceda import LcedaBackend, new_run_dir, retain_input, write_json
+from .manufacturing import (
+    ManufacturingExporter,
+    ManufacturingPolicy,
+    ManufacturingRequest,
+    stamp_project_identity,
+)
+from .manufacturing.traceability import collect_traceability
+from .manufacturing_native import NativeCliManufacturingProvider
 from .mock import MockBackend
 from .netlist import verify_netlist
 from .planner import DesignPlan, build_plan
@@ -312,6 +321,63 @@ def cmd_decide(args) -> int:
     return 0 if result.status == "selected" and consistent else 1
 
 
+def _manufacture_generated(args, plan: DesignPlan, run_result: RunResult) -> bool:
+    """对本次真实运行做制造导出与文件级验收；不自动人工放行。"""
+    run_root = Path(run_result.project_dir).resolve()
+    manifest = Path(run_result.artifacts.get("project", "")).resolve()
+    if not manifest.is_file():
+        print("FAIL：制造导出找不到本次工程清单。", file=sys.stderr)
+        return False
+    project = manifest.parent
+    backend_fp = run_root / "backend_fingerprint.json"
+    if backend_fp.is_file():
+        (project / "backend_fingerprint.json").write_bytes(backend_fp.read_bytes())
+    try:
+        stamp_project_identity(
+            project, design_name=plan.spec.name, design_version=__version__,
+            spec_name=plan.spec.name,
+        )
+        trace = collect_traceability(
+            run_root, project, design_name=plan.spec.name, design_version=__version__,
+        )
+        policy = ManufacturingPolicy(
+            design_name=plan.spec.name,
+            design_version=__version__,
+            board_width_mm=plan.spec.board.width_mm,
+            board_height_mm=plan.spec.board.height_mm,
+            traceability=trace,
+            require_traceability=True,
+            pending_human_release=True,
+        )
+        provider = NativeCliManufacturingProvider(
+            LcedaBackend(
+                cli=args.cli, root=run_root, headless=args.headless, with_pcb=True,
+            ),
+        )
+        exporter = ManufacturingExporter(
+            policy=policy,
+            output_root=run_root / "manufacturing",
+            allowed_project_roots=[run_root],
+            provider=provider,
+        )
+        result = exporter.export(ManufacturingRequest(project_dir=project))
+    except Exception as exc:
+        print(f"FAIL：制造导出或验收异常：{exc}", file=sys.stderr)
+        return False
+
+    payload = result.to_dict()
+    payload["traceability"] = trace.to_dict()
+    write_json(run_root / "manufacturing.json", payload)
+    print(f"制造：{result.summary()}")
+    if result.diagnostics:
+        print("制造诊断：")
+        for item in result.diagnostics:
+            print(f"  - {item.code}: {item.message}")
+    if result.output_dir:
+        print(f"制造包：{result.output_dir}")
+    return bool(result.ok and result.release_ready and not result.released)
+
+
 def cmd_agent_run(args) -> int:
     """自然语言 → Requirement → 决策 → DesignPlan → 可选真实执行。"""
     args.backend = _resolve_backend_name(args)
@@ -390,6 +456,22 @@ def cmd_agent_run(args) -> int:
             json.dumps(outcome.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
         )
         return 1
+
+    if getattr(args, "manufacture", False):
+        manufactured = _manufacture_generated(args, outcome.plan, run_result)
+        if not manufactured:
+            feedback = build_feedback(
+                outcome.requirement, result,
+                consistency=outcome.consistency,
+                run_errors=["制造导出或文件级验收未通过，已保留失败证据"],
+            )
+            _write_feedback(out, feedback)
+            _print_feedback(feedback)
+            outcome.feedback = feedback
+            (out / "agent.json").write_text(
+                json.dumps(outcome.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            return 1
 
     if outcome.feedback:
         _write_feedback(out, outcome.feedback)
@@ -546,6 +628,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--pcb", action="store_true")
     p.add_argument("--route", action="store_true")
     p.add_argument("--reopen", action="store_true")
+    p.add_argument("--manufacture", action="store_true",
+                   help="在真实工程上导出 Gerber/BOM/PnP/网表并做文件级验收（不自动放行）")
     p.add_argument("--llm", action="store_true", help="使用 LLM 解析；未设置 LLM_API_KEY 时失败")
     p.set_defaults(func=cmd_agent_run)
 
@@ -596,6 +680,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--pcb 需要真实 EDA 后端")
     if getattr(args, "route", False) and not getattr(args, "pcb", False):
         parser.error("--route 需要 --pcb")
+    if getattr(args, "manufacture", False) and not (
+        getattr(args, "pcb", False) and getattr(args, "route", False) and getattr(args, "reopen", False)
+    ):
+        parser.error("--manufacture 需要 --pcb --route --reopen")
     try:
         return int(args.func(args))
     except SpecError as exc:

@@ -25,6 +25,7 @@ from .models import (
     ManufacturingPolicy,
     ProjectIdentity,
     Severity,
+    TraceabilityEvidence,
 )
 
 _LCSC_RE = re.compile(r"^C\d{3,}$")
@@ -46,6 +47,8 @@ class CheckContext:
     enet: NetlistModel | None = None
     format_diagnostics: tuple[Diagnostic, ...] = ()
     package_verified: bool | None = None
+    traceability: TraceabilityEvidence | None = None
+    traceability_diagnostics: tuple[Diagnostic, ...] = ()
 
 
 def evaluate(context: CheckContext) -> Acceptance:
@@ -356,6 +359,25 @@ def evaluate(context: CheckContext) -> Acceptance:
         add(_check("package.integrity", before, acceptance, "完整性复算失败"))
     else:
         add(_check("package.integrity", before, acceptance, "SHA-256 / CRC 复算通过"))
+
+    # ---------------------------------------------------------- 本次运行溯源
+    before = len(acceptance.errors)
+    if context.policy.traceability is not None:
+        trace = context.policy.traceability
+        for diagnostic in context.traceability_diagnostics:
+            acceptance.diagnostics.append(diagnostic)
+        if not context.traceability_diagnostics:
+            add(_check(
+                "traceability.design", before, acceptance,
+                f"计划 {trace.plan_id} / {trace.pins} 引脚 / PCB {trace.pcb_metrics.get('trace_count', 0)} 走线",
+            ))
+        else:
+            add(_check("traceability.design", before, acceptance, "本次运行证据不一致"))
+    elif context.policy.require_traceability:
+        error("MFG-TRACE-001", "制造策略要求本次运行溯源，但未提供 TraceabilityEvidence")
+        add(_check("traceability.design", before, acceptance, "缺少本次运行溯源"))
+    else:
+        add(_check("traceability.design", before, acceptance, "跳过：未要求运行溯源"))
 
     for diagnostic in context.format_diagnostics:
         acceptance.diagnostics.append(diagnostic)

@@ -74,6 +74,58 @@ class Requirement:
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
+    def to_mapping(self) -> dict[str, Any]:
+        """把当前需求还原成可再次校验的映射。
+
+        只写回“显式给出”的字段；默认假设、宿主能力默认值和未确认项继续省略，
+        让 ``requirement_from_mapping`` 重新推导。这样 CorrectionLoop 不会把
+        上一次的默认值误当成用户确认值，也不会保留过期的 host_valid/unconfirmed。
+        """
+        sources = self.parameter_sources
+        raw: dict[str, Any] = {
+            "name": self.name,
+            "title": self.title,
+            "array": {"rows": self.rows, "cols": self.cols},
+            "host": {"board": self.host_board},
+            "constraints": {},
+            "priorities": dict(self.priorities),
+        }
+        if sources.get("array.pitch_mm") == "explicit":
+            raw["array"]["pitch_mm"] = self.pitch_mm
+        for field_name, source_key in (
+            ("supply_v", "host.supply_v"),
+            ("logic_v", "host.logic_v"),
+            ("adc_bits", "host.adc_bits"),
+            ("adc_vref", "host.adc_vref"),
+            ("gpio_available", "host.gpio_available"),
+            ("adc_channels", "host.adc_channels"),
+            ("adc_pin", "host.adc_pin"),
+        ):
+            if sources.get(source_key) == "explicit":
+                raw["host"][field_name] = getattr(self, field_name)
+        for field_name, source_key in (
+            ("max_cost_cny", "constraints.max_cost_cny"),
+            ("min_fps", "constraints.min_fps"),
+            ("settle_us", "constraints.settle_us"),
+            ("output_overhead_ms", "constraints.output_overhead_ms"),
+            ("r_rest_kohm", "constraints.r_rest_kohm"),
+            ("r_press_kohm", "constraints.r_press_kohm"),
+            ("r_ref_kohm", "constraints.r_ref_kohm"),
+            ("max_supply_ma", "constraints.max_supply_ma"),
+            ("require_evidence", "constraints.require_evidence"),
+        ):
+            if sources.get(source_key) == "explicit":
+                raw["constraints"][field_name] = getattr(self, field_name)
+        if sources.get("constraints.fps_basis") == "explicit":
+            raw["constraints"]["fps_basis"] = self.fps_basis
+        if self.mechanical_hard:
+            raw["constraints"]["mechanical_hard"] = True
+        if self.board_default_accepted:
+            raw["constraints"]["accept_default_board"] = True
+        elif sources.get("constraints.board_max_mm") == "explicit" and self.board_max_mm is not None:
+            raw["constraints"]["board_max_mm"] = list(self.board_max_mm)
+        return raw
+
 
 def _as_number(value: Any, field_name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -187,7 +239,7 @@ def requirement_from_mapping(raw: Any, *, source: str = "<mapping>") -> Requirem
         "host.gpio_available",
     )
     adc_channels = _as_int(
-        pick(host, "adc_channels", len(host_adc),
+        pick(host, "adc_channels", len(host_adc) if profile else 1,
              "host.adc_channels", missing="host_capacity" if profile else "unconfirmed"),
         "host.adc_channels",
     )

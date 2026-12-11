@@ -6,15 +6,58 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from .decision import DecisionEngine, DecisionResult
 from .pipeline import PlanConsistency
-from .requirements import Requirement
+from .requirements import DomainError, Requirement, requirement_from_mapping
 
 
 MAX_CORRECTION_ATTEMPTS = 2
+
+# CorrectionLoop 只允许用户覆盖“输入字段”；这些字段是校验后推导出来的，
+# 不能由 overrides 直接改写，否则会把过期/伪造状态带入下一次决策。
+_DERIVED_FIELDS = {
+    "host_valid",
+    "host_issues",
+    "parameter_sources",
+    "unconfirmed",
+    "crosspoints",
+    "electrode_count",
+}
+
+_FIELD_TARGETS: dict[str, tuple[str, str] | None] = {
+    "name": None,
+    "title": None,
+    "rows": ("array", "rows"),
+    "cols": ("array", "cols"),
+    "pitch_mm": ("array", "pitch_mm"),
+    "host_board": ("host", "board"),
+    "supply_v": ("host", "supply_v"),
+    "logic_v": ("host", "logic_v"),
+    "adc_bits": ("host", "adc_bits"),
+    "adc_vref": ("host", "adc_vref"),
+    "gpio_available": ("host", "gpio_available"),
+    "adc_channels": ("host", "adc_channels"),
+    "adc_pin": ("host", "adc_pin"),
+    "max_cost_cny": ("constraints", "max_cost_cny"),
+    "min_fps": ("constraints", "min_fps"),
+    "settle_us": ("constraints", "settle_us"),
+    "output_overhead_ms": ("constraints", "output_overhead_ms"),
+    "r_rest_kohm": ("constraints", "r_rest_kohm"),
+    "r_press_kohm": ("constraints", "r_press_kohm"),
+    "r_ref_kohm": ("constraints", "r_ref_kohm"),
+    "max_supply_ma": ("constraints", "max_supply_ma"),
+    "require_evidence": ("constraints", "require_evidence"),
+    "fps_basis": ("constraints", "fps_basis"),
+    "mechanical_hard": ("constraints", "mechanical_hard"),
+    "board_max_mm": ("constraints", "board_max_mm"),
+    "board_default_accepted": ("constraints", "accept_default_board"),
+    "priorities": None,
+}
+
+_ALLOWED_OVERRIDES = set(_FIELD_TARGETS)
 
 
 @dataclass(frozen=True)
@@ -286,19 +329,56 @@ class CorrectionLoop:
     def retry(self, **overrides: Any) -> tuple[Requirement, DecisionResult, FeedbackReport]:
         if len(self.history) >= self.max_attempts:
             raise RuntimeError("已达到本轮纠错重算上限")
-        unknown = sorted(set(overrides) - set(self.requirement.to_dict()))
+        unknown = sorted(set(overrides) - _ALLOWED_OVERRIDES - _DERIVED_FIELDS)
         if unknown:
             raise ValueError(f"未知需求字段：{', '.join(unknown)}")
-        updated = replace(self.requirement, **overrides)
+        derived = sorted(set(overrides) & _DERIVED_FIELDS)
+        if derived:
+            raise ValueError(f"派生字段不能由纠错覆盖，必须重新校验：{', '.join(derived)}")
+        raw = self.requirement.to_mapping()
+        for field_name, value in overrides.items():
+            target = _FIELD_TARGETS[field_name]
+            if field_name == "board_default_accepted":
+                if not isinstance(value, bool):
+                    raise ValueError("board_default_accepted 必须是布尔值")
+                if value:
+                    raw["constraints"].pop("board_max_mm", None)
+                    raw["constraints"]["accept_default_board"] = True
+                else:
+                    raw["constraints"].pop("accept_default_board", None)
+                continue
+            if field_name == "board_max_mm":
+                if value is None:
+                    raw["constraints"].pop("board_max_mm", None)
+                else:
+                    raw["constraints"]["board_max_mm"] = list(value) if isinstance(value, (list, tuple)) else value
+                raw["constraints"].pop("accept_default_board", None)
+                continue
+            if field_name == "priorities":
+                if not isinstance(value, dict):
+                    raise ValueError("priorities 必须是映射")
+                raw["priorities"] = dict(value)
+                continue
+            if target is None:
+                raw[field_name] = value
+                continue
+            section, key = target
+            raw[section][key] = value
+        try:
+            updated = requirement_from_mapping(raw, source=f"correction attempt {len(self.history) + 1}")
+        except DomainError as exc:
+            raise ValueError(f"纠错参数未通过需求校验：{exc}") from exc
+        attempt = len(self.history) + 1
         result = self.engine.evaluate(updated)
         feedback = build_feedback(
             updated,
             result,
-            attempt=len(self.history) + 1,
+            attempt=attempt,
             max_attempts=self.max_attempts,
         )
+        self.requirement = updated
         self.history.append(CorrectionAttempt(
-            attempt=len(self.history) + 1,
+            attempt=attempt,
             overrides=dict(overrides),
             status=result.status,
             selected_topology=result.selected_topology,

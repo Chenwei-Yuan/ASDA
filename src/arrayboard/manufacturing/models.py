@@ -110,11 +110,77 @@ class ProjectIdentity:
 
 
 @dataclass(frozen=True)
+class TraceabilityEvidence:
+    """把制造包绑定到本次运行的设计计划、PCB 与重开证据。
+
+    所有 SHA-256 均由构建流程在本次运行目录上计算；制造验收会重新读取
+    证据目录并逐项复算，历史文件不能只靠文件名冒充本次导出。
+    """
+
+    evidence_dir: str
+    plan_sha256: str
+    expected_netlist_sha256: str
+    schematic_netlist_sha256: str
+    netlist_diff_sha256: str
+    route_verdict_sha256: str
+    route_drc_sha256: str
+    reopen_sha256: str
+    backend_fingerprint_sha256: str
+    project_fingerprint: str
+    pcb_fingerprint: str
+    plan_name: str
+    plan_version: str | None
+    plan_id: str
+    pins: int
+    nets: int
+    pin_checks_ok: bool
+    route_ok: bool
+    connectivity_ok: bool
+    drc_total: int
+    reopen_matches_original: bool
+    reopen_drc_total: int
+    backend: Mapping[str, Any] = field(default_factory=dict)
+    pcb_metrics: Mapping[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema": "asda.manufacturing.traceability/1",
+            "evidence_dir": self.evidence_dir,
+            "plan_sha256": self.plan_sha256,
+            "expected_netlist_sha256": self.expected_netlist_sha256,
+            "schematic_netlist_sha256": self.schematic_netlist_sha256,
+            "netlist_diff_sha256": self.netlist_diff_sha256,
+            "route_verdict_sha256": self.route_verdict_sha256,
+            "route_drc_sha256": self.route_drc_sha256,
+            "reopen_sha256": self.reopen_sha256,
+            "backend_fingerprint_sha256": self.backend_fingerprint_sha256,
+            "project_fingerprint": self.project_fingerprint,
+            "pcb_fingerprint": self.pcb_fingerprint,
+            "plan_name": self.plan_name,
+            "plan_version": self.plan_version,
+            "plan_id": self.plan_id,
+            "pins": self.pins,
+            "nets": self.nets,
+            "pin_checks_ok": self.pin_checks_ok,
+            "route_ok": self.route_ok,
+            "connectivity_ok": self.connectivity_ok,
+            "drc_total": self.drc_total,
+            "reopen_matches_original": self.reopen_matches_original,
+            "reopen_drc_total": self.reopen_drc_total,
+            "backend": _jsonable(self.backend),
+            "pcb_metrics": _jsonable(self.pcb_metrics),
+        }
+
+
+@dataclass(frozen=True)
 class ManufacturingPolicy:
     """制造放行口径。由代码/配置构造，不接受模型自由填写。
 
     design_version 是本次交付应声称的版本；工程内 project_identity.json
     与之不符时，导出照常完成但验收失败（保留证据，不放行）。
+
+    pending_human_release=True 时只生成待人工审核包：不写 release_decision，
+    不接受 authorized_by 字符串作为放行凭据。
     """
 
     design_name: str
@@ -128,6 +194,9 @@ class ManufacturingPolicy:
     max_artifact_bytes: int = 64 * 1024 * 1024
     max_total_bytes: int = 256 * 1024 * 1024
     position_tolerance_mm: float = 1.0
+    traceability: TraceabilityEvidence | None = None
+    require_traceability: bool = False
+    pending_human_release: bool = False
 
     def __post_init__(self) -> None:
         if not _NAME_RE.match(self.design_name):
@@ -144,6 +213,8 @@ class ManufacturingPolicy:
         unknown = set(self.required_kinds) - set(ARTIFACT_KINDS)
         if unknown:
             raise ManufacturingError(f"未知的交付物类型：{sorted(unknown)}")
+        if self.require_traceability and self.traceability is None:
+            raise ManufacturingError("要求溯源时必须提供 TraceabilityEvidence")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -158,6 +229,9 @@ class ManufacturingPolicy:
             "max_artifact_bytes": self.max_artifact_bytes,
             "max_total_bytes": self.max_total_bytes,
             "position_tolerance_mm": self.position_tolerance_mm,
+            "traceability": self.traceability.to_dict() if self.traceability else None,
+            "require_traceability": self.require_traceability,
+            "pending_human_release": self.pending_human_release,
         }
 
 
@@ -288,6 +362,7 @@ class ManufacturingResult:
     acceptance_path: str | None = None
     verification_path: str | None = None
     release_path: str | None = None
+    traceability: Mapping[str, Any] | None = None
 
     def summary(self) -> str:
         release = "released" if self.released else ("ready" if self.release_ready else "blocked")
@@ -318,6 +393,7 @@ class ManufacturingResult:
             "acceptance": self.acceptance_path,
             "verification": self.verification_path,
             "release_decision": self.release_path,
+            "traceability": _jsonable(self.traceability),
         }
 
 
