@@ -128,6 +128,8 @@ class Eprj3ManufacturingProvider:
 
 `native_cli` 侧用 `LcedaBackend._invoke(session, temp, "mfg_export_all", {"fileBase": ...})`，再把返回的 `b64` 转成 `ExportPayload`。`mfg_export_all.js` 的请求只有 `fileBase`，文件名由 JS 固定拼接；不要接受模型传入的脚本路径。
 
+若 J1 发现 PCB 侧 `getNetlistFile(PROTEL2)` 不可用，provider 可继续使用既有原理图 `export.js` 已导出的 `netlist.net`，只从本脚本取 `.enet`；验收规则不变（两份网表仍须逐引脚一致）。
+
 ### 3.5 人工放行
 
 ```python
