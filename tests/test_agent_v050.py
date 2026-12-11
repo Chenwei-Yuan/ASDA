@@ -64,6 +64,10 @@ def test_explicit_scan_basis_can_accept_missing_output_overhead():
     result = DecisionEngine(KnowledgeBase.load()).evaluate(req)
     assert result.status == "selected"
     assert result.selected.calculations.checks["fps"]["basis"] == "scan_accepted"
+    explanation = " ".join(result.explanation)
+    assert "扫描上限" in explanation
+    assert "评分口径" in explanation
+    assert "完整输出 100.5 FPS（不是扫描" not in explanation
 
 
 def test_missing_board_is_needs_confirmation_and_default_requires_acceptance():

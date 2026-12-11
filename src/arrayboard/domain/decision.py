@@ -361,16 +361,20 @@ class DecisionEngine:
                     f"完整输出 {calc.output_fps:.1f} FPS；评分使用完整输出帧率。"
                 )
         lines.append(f"成本：估算 ¥{calc.cost_low_cny:g}–{calc.cost_high_cny:g}（{calc.cost_status}）。")
-        if calc.output_fps is not None:
-            lines.append(
-                f"评分口径：数字 GPIO {calc.digital_gpio_needed}（不是总信号 {calc.gpio_needed}），"
-                f"性能 {calc.output_fps:.1f} FPS（不是扫描 {calc.scan_fps:.1f} FPS）。"
+        if req.fps_basis == "scan":
+            performance_text = (
+                f"扫描上限 {calc.scan_fps:.1f} FPS（用户显式接受该验收口径"
+                + (f"；完整输出另为 {calc.output_fps:.1f} FPS" if calc.output_fps is not None else "；完整输出开销未计入")
+                + "）"
             )
+        elif calc.output_fps is not None:
+            performance_text = f"完整输出 {calc.output_fps:.1f} FPS（不是扫描 {calc.scan_fps:.1f} FPS）"
         else:
-            lines.append(
-                f"评分口径：数字 GPIO {calc.digital_gpio_needed}（不是总信号 {calc.gpio_needed}），"
-                f"完整输出帧率未建模（不是扫描 {calc.scan_fps:.1f} FPS）。"
-            )
+            performance_text = "完整输出帧率未建模（不是扫描上限）"
+        lines.append(
+            f"评分口径：数字 GPIO {calc.digital_gpio_needed}（不是总信号 {calc.gpio_needed}），"
+            f"性能 {performance_text}。"
+        )
         if calc.board_area_mm2 is None:
             lines.append(f"机械：电极中心距 {req.pitch_mm:g} mm；未提供板框上限，仅记录器件占位。")
         else:
