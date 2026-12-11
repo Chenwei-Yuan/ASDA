@@ -33,7 +33,7 @@
 | V050-06 | 有限纠错 | PASS | `domain/feedback.py`：最多 2 次，只接受用户显式 overrides，记录每轮需求/决策/反馈；不自动放宽硬约束、不加预算、不把失败工程标记为成功 |
 | V050-07 | 离线回归 | PASS | 96 passed（V0.4.1 的 86 + 新增 10）；覆盖缺失输出开销/板框、扫描口径、数字 GPIO/输出 FPS 评分、自然语言决策、缺失参数、未知宿主、纠错上限、Mock 端到端 |
 | V050-08 | 真实 EDA 闭环 | PASS | 4×4 中文需求直接生成工程：17/17 网、48 引脚、0 网表差异；215 走线/20 过孔/0 飞线；17/17 单岛、0 短路、0 游离铜；PCB DRC 0；独立重开 `matches_original=true`；65.0 s；指纹 ASDA 0.5.0 / commit `c187061` / EDA 4.1.126.e878aa07 |
-| V050-09 | 工程完整性 | PASS（不含制造导出） | BOM 双源核对、原理图 DRC、工程严格格式 `strict_ok=true`；Gerber/PnP/制造 BOM 未由 A 侧导出，Codex B 制造模块未到位，J1 制造完整性未执行 |
+| V050-09 | 工程完整性 | BLOCKED（制造导出未执行） | BOM 双源核对、原理图 DRC、工程严格格式 `strict_ok=true`；Gerber/PnP/制造 BOM 未由 A 侧导出，Codex B 制造模块未到位，J1 制造完整性未执行 |
 | V050-10 | 边界 | PASS | 未启动 E02、未调用付费模型、未打板/下单、未推送 GitHub；私有知识与公开参赛代码隔离；未集成 M4/M5 |
 
 证据根目录：`build/v050/agent/nl-4x4-final/`（本地，不随公开仓库发布）。最终真实 4×4 工程：`tactile-4x4-nano-20261211-140732-28e42bc8/`；重开：`reopen/reopen-tactile-4x4-nano-20261211-140837-749b9c81/`。完整报告见 `02_开发记录/2026-12-11_ASDA_V0.5.0-A_Agent核心研发验收报告.md`。
