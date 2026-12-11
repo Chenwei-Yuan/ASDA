@@ -86,7 +86,7 @@ V0.2.2 实测（2026-12-08，EDA 4.1.126 半离线模式）：4×4 为 214 走�
 
 V0.3.0 对照（2026-12-11，同一 `08x08_nano.yaml`）：`native_cli` 271 走线 / 36 过孔 / 0 飞线 / 25 网单岛 / DRC 0 / 重开一致；`eprj3` 23/25 网、DRC 1 组 Connection Error、192 走线 / 17 过孔。4×4 的 eprj3 可 17/17 布通且 DRC 0，但 8×8 不达标，因此**不整体替换 `native_cli`**。详见 `02_开发记录/2026-12-11_ASDA_V0.3.0_最小集成验证报告.md`。
 
-V0.4.0 决策回归（2026-12-11）：4×4 选 `cd4051_single`（2 mux / 7 GPIO / 1 连接器 / 168.0 FPS，得分 52.5）；8×8 选 `cd4051_single`（2 mux / 7 GPIO / 2 连接器 / 42.0 FPS，得分 63.1）；16×16 选 `cd4051_banked`（4 mux / 9 GPIO / 4 连接器 / 10.50 FPS，得分 53.1）；GPIO 仅 6、3.3 V 宿主、60 FPS 目标三案均明确 `blocked`。同分支复用 `DesignPlan` + `native_cli` 跑通 4×4：17/17 网、215 走线 / 20 过孔、0 飞线、DRC 0、独立重开 `matches_original=true`。以上均为软件/EDA 文件级结果。
+V0.4.0 决策回归（2026-12-11）：4×4 选 `cd4051_single`（2 mux / 7 GPIO / 1 连接器 / 168.0 FPS，得分 52.5）；8×8 选 `cd4051_single`（2 mux / 7 GPIO / 2 连接器 / 42.0 FPS，得分 63.1）；16×16 选 `cd4051_banked`（4 mux / 9 GPIO / 4 连接器 / 10.50 FPS，得分 53.1）；GPIO 仅 6、3.3 V 宿主、60 FPS 目标三案均明确 `blocked`。同分支复用 `DesignPlan` + `native_cli` 跑通 4×4；命令不写 `--backend` 时也正确默认到 `native_cli`：17/17 网、215 走线 / 20 过孔、0 飞线、DRC 0、独立重开 `matches_original=true`。以上均为软件/EDA 文件级结果。
 
 以上是软件与 EDA 工程层面的结果，**不代表实物已打样、电气性能已达标或具备量产能力**。
 

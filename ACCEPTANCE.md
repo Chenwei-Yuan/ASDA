@@ -50,12 +50,12 @@
 | V040-03 | 候选拓扑决策 | PASS | 4×4、8×8 选 `cd4051_single`；16×16 选 `cd4051_banked`；GPIO 6、3.3 V、60 FPS 三案 `blocked`；CD4067/TIA 始终 `candidate_only` |
 | V040-04 | 确定性电气计算 | PASS | 4×4：2 mux / 7 GPIO / 1 连接器 / 168.0 FPS；8×8：2/7/2/42.0 FPS；16×16：4/9/4/10.50 FPS；分压 1.770–4.082 V；板框占位 64.2%/68.6%/82.1% |
 | V040-05 | DesignPlan 一致性 | PASS | `decide --spec specs/04x04_nano.yaml` 生成 `plan.json`；plan/decision 的 mux=2、连接器=1 一致 |
-| V040-06 | 真实 EDA 回归 | PASS | `native_cli` 4×4：17/17 网、215 走线 / 20 过孔、0 飞线、DRC 0、独立重开 `matches_original=true`；运行 60.2 s |
+| V040-06 | 真实 EDA 回归 | PASS | 不写 `--backend`，默认解析为 `native_cli`；4×4：17/17 网、215 走线 / 20 过孔、0 飞线、DRC 0、独立重开 `matches_original=true`；运行 60.8 s；指纹 ASDA 0.4.0 / commit `75be92b` |
 | V040-07 | 离线测试 | PASS | `tests/test_domain.py` 覆盖知识分层、六案例、计算值与 `--spec` 一致性；全量离线 73 passed |
 | V040-08 | 私有/公开隔离 | PASS | 私有知识库移到 `03_私有领域知识/array_knowledge.yaml`；公开测试断言 source 路径不含 `01_第三代全织物传感器` |
 | V040-09 | 边界 | PASS | 未启动 E02、未调用付费模型、未打板/下单、未推送；未集成 M4/M5 |
 
-证据根目录：`build/v040/`（本地，不随公开仓库发布）。真实 4×4 工程：`build/v040/runs/4x4-native/tactile-4x4-nano-20261211-125347-e12be225/`。
+证据根目录：`build/v040/`（本地，不随公开仓库发布）。真实 4×4 工程：`build/v040/runs/4x4-native-final/tactile-4x4-nano-20261211-125847-59e7fbc2/`。
 
 ---
 
