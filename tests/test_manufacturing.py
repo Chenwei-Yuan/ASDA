@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import struct
+import subprocess
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -454,9 +455,59 @@ def test_stamp_project_identity(tmp_path):
     assert len(payload["manifest_sha256"]) == 64
 
 
+# --------------------------------------------------------- 导出 JS 契约
+JS_EXPORT = Path(__file__).resolve().parents[1] / "src/arrayboard/js/mfg_export_all.js"
+JS_HARNESS = r"""
+const fs = require("fs");
+const source = fs.readFileSync(process.argv[2], "utf8");
+const calls = [];
+function makeFile(name, text) {
+  return { name, size: text.length, arrayBuffer: async () => Buffer.from(text, "binary") };
+}
+const btoa = (value) => Buffer.from(value, "binary").toString("base64");
+const ESYS_Unit = { MILLIMETER: "mm", INCH: "in" };
+const ESYS_NetlistType = { JLCEDA_PRO: "JLCEDA", PROTEL2: "Protel2" };
+const eda = { pcb_ManufactureData: {
+  getGerberFile: async (...args) => { calls.push(["gerber", args]); return makeFile("g.zip", "GERBER"); },
+  getBomFile: async (...args) => { calls.push(["bom", args]); return makeFile("b.csv", "BOM"); },
+  getPickAndPlaceFile: async (...args) => { calls.push(["pnp", args]); return makeFile("p.csv", "PNP"); },
+  getNetlistFile: async (...args) => { calls.push(["net", args]); return makeFile("n.txt", "NET"); },
+}};
+const request = { fileBase: "ASDA_TEST" };
+const run = new Function("request", "eda", "ESYS_Unit", "ESYS_NetlistType", "btoa",
+  "return (async () => {" + source + "})();");
+run(request, eda, ESYS_Unit, ESYS_NetlistType, btoa)
+  .then((result) => console.log(JSON.stringify({ result, calls })))
+  .catch((error) => { console.error(error); process.exit(1); });
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node 不可用")
+def test_export_js_contract(tmp_path):
+    harness = tmp_path / "harness.js"
+    harness.write_text(JS_HARNESS, encoding="utf-8")
+    proc = subprocess.run(
+        ["node", str(harness), str(JS_EXPORT)], capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    result = payload["result"]
+    assert result["ok"] is True and result["errors"] == []
+    for key in ("gerber", "bom", "pnp", "enet", "netlist"):
+        assert result[key]["b64"] and result[key]["size"] > 0
+    calls = {name: args for name, args in payload["calls"]}
+    gerber = calls["gerber"]
+    assert gerber[2] == "mm"
+    assert gerber[3] == {"integerNumber": 4, "decimalNumber": 5}
+    assert gerber[4]["metallicDrillingInformation"] is True
+    assert gerber[4]["nonMetallicDrillingInformation"] is True
+    assert calls["pnp"][2] == "mm"
+    assert calls["net"][1] in {"JLCEDA", "Protel2"}
+
+
 # ------------------------------------------------------------- 原理图审查
 # 官方 skill 是私有外部依赖，不把本地路径写进公开仓库；用环境变量显式指定。
-REVIEW_SKILL = Path(os.environ.get("ASDA_SCHEMATIC_REVIEW_SKILL", ""))
+REVIEW_SKILL = Path(os.environ.get("ASDA_SCHEMATIC_REVIEW_SKILL") or "__unset_review_skill__")
 
 
 def _review_netlist(tmp_path: Path) -> Path:

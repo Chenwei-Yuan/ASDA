@@ -224,12 +224,12 @@ for finding in result.findings:
 - 结构化：读取 `report.json`（或 `findings.final.json`），归一化为 `ReviewFinding`。
 - 状态：`ok`（退出码 0）、`partial`（有 findings 但非零）、`blocked`（Node/skill/输入不满足）、`failed`（超时/其他）。
 - 已知限制：只支持 `.enet`（不支持 Protel2）；file 模式无原理图截图；AI 段需要宿主，不在本模块内；`coverage.rulesEvaluated` 不是“已执行规则集”，不要当覆盖率。
-- P0/P1 的阻断策略由 A 的领域层决定：读取 `result.findings` 中 `severity in {"P0","P1"}` 即可。建议写入 DesignPlan 的 `erc_review` 段并保留 `report.html` 路径。
+- P0/P1 的阻断策略由 A 的领域层决定：`blocking_findings(result, waivers=...)` 直接返回未豁免的 P0/P1。建议写入 DesignPlan 的 `erc_review` 段并保留 `report.html` 路径。
 
 ## 7. 测试
 
 ```bash
-# 制造模块（28 项，含真实产物与七类失败注入）
+# 制造模块（29 项，含真实产物与七类失败注入）
 PYTHONPATH=src ../01_参赛仓库/.venv/Scripts/python.exe -m pytest tests/test_manufacturing.py -q
 
 # 原理图审查（需要 Node 18+ 与本地 skill）
