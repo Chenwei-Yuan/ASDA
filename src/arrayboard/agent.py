@@ -21,7 +21,11 @@ from .domain.decision import DecisionEngine, DecisionResult
 from .domain.feedback import FeedbackReport, build_feedback
 from .domain.knowledge import DomainError, KnowledgeBase
 from .domain.pipeline import PlanConsistency, build_plan_from_decision
-from .domain.requirements import Requirement, requirement_from_mapping
+from .domain.requirements import (
+    Requirement,
+    build_requirement_draft,
+    load_requirement,
+)
 from .llm import LLMConfigError, LLMGate, LLMPaidCallNotAuthorized
 from .planner import DesignPlan
 from .source_guard import (
@@ -395,13 +399,21 @@ def requirement_from_text(
         pending = tuple(missing_explicit_fields(data, text))
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    draft = build_requirement_draft(text, pending)
+    data["draft"] = draft
     out_path.write_text(
         yaml.safe_dump(data, allow_unicode=True, sort_keys=False),
         encoding="utf-8",
     )
-    return requirement_from_mapping(
-        data, source=str(out_path), pending_fields=pending
-    )
+    # 写盘后立即按真实加载路径回读，确保草案状态、原文指纹和 pending
+    # 没有在 YAML 序列化/反序列化中丢失。返回对象也来自这条加载路径，
+    # 后续 evaluate_text / CLI 不会拿到一个未持久化的临时状态。
+    loaded = load_requirement(out_path)
+    if loaded.source_sha256 != draft["source_sha256"]:
+        raise DomainError("需求草案原文指纹保存后不一致")
+    if set(loaded.pending_fields) != set(draft["pending_fields"]):
+        raise DomainError("需求草案待确认字段保存后不一致")
+    return loaded
 
 
 @dataclass

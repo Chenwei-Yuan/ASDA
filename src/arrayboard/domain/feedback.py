@@ -60,6 +60,25 @@ _FIELD_TARGETS: dict[str, tuple[str, str] | None] = {
 _ALLOWED_OVERRIDES = set(_FIELD_TARGETS)
 
 
+def _confirmed_paths(field_name: str, value: Any) -> tuple[str, ...]:
+    """把用户 override 映射回 pending_fields 的路径。
+
+    只有实际给出值（不是 None）且对应到字段的覆盖，才算确认了一个待确认项；
+    ``board_default_accepted=True`` 确认的是默认板框，而不是 accept 标志本身。
+    """
+    if value is None:
+        return ()
+    if field_name == "board_default_accepted":
+        paths = ["constraints.accept_default_board"]
+        if value is True:
+            paths.append("constraints.board_max_mm")
+        return tuple(paths)
+    if field_name == "board_max_mm":
+        return ("constraints.board_max_mm", "constraints.accept_default_board")
+    target = _FIELD_TARGETS.get(field_name)
+    return (".".join(target),) if target else ()
+
+
 @dataclass(frozen=True)
 class FeedbackAction:
     code: str
@@ -336,8 +355,10 @@ class CorrectionLoop:
         if derived:
             raise ValueError(f"派生字段不能由纠错覆盖，必须重新校验：{', '.join(derived)}")
         raw = self.requirement.to_mapping()
+        newly_confirmed: set[str] = set()
         for field_name, value in overrides.items():
             target = _FIELD_TARGETS[field_name]
+            newly_confirmed.update(_confirmed_paths(field_name, value))
             if field_name == "board_default_accepted":
                 if not isinstance(value, bool):
                     raise ValueError("board_default_accepted 必须是布尔值")
@@ -364,8 +385,25 @@ class CorrectionLoop:
                 continue
             section, key = target
             raw[section][key] = value
+        remaining_pending = tuple(
+            path for path in self.requirement.pending_fields
+            if path not in newly_confirmed
+        )
+        confirmed_fields = tuple(sorted(
+            set(self.requirement.confirmed_fields) | newly_confirmed
+        ))
         try:
-            updated = requirement_from_mapping(raw, source=f"correction attempt {len(self.history) + 1}")
+            updated = requirement_from_mapping(
+                raw,
+                source=f"correction attempt {len(self.history) + 1}",
+                pending_fields=remaining_pending,
+                draft_status=(
+                    "needs_confirmation" if remaining_pending
+                    else ("confirmed" if confirmed_fields else self.requirement.draft_status)
+                ),
+                source_sha256=self.requirement.source_sha256,
+                confirmed_fields=confirmed_fields,
+            )
         except DomainError as exc:
             raise ValueError(f"纠错参数未通过需求校验：{exc}") from exc
         attempt = len(self.history) + 1

@@ -128,6 +128,13 @@ def verify_plan_against_decision(
 def build_plan_from_decision(
     result: DecisionResult, requirement: Requirement, config_dir: str | Path | None = None
 ) -> tuple[DesignPlan, PlanConsistency]:
+    if result.status != "selected":
+        raise DomainError(f"决策状态为 {result.status}，不能生成 DesignPlan")
+    if requirement.pending_fields:
+        raise DomainError(
+            "需求仍有未确认字段，不能生成 DesignPlan："
+            + ", ".join(requirement.pending_fields)
+        )
     spec = spec_from_decision(result, requirement)
     plan = build_plan(spec, config_dir=config_dir)
     plan.meta["topology_id"] = result.selected_topology

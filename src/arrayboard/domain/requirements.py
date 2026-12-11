@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import os
 from dataclasses import asdict, dataclass, field
@@ -17,6 +18,12 @@ DEFAULT_HOSTS_PATH = Path(__file__).resolve().parents[3] / "config" / "hosts.yam
 HOSTS_PATH_ENV = "ASDA_HOSTS_CONFIG"
 # 旧规格解析器的默认板框；只有用户在需求中明确接受默认板框时才使用。
 DEFAULT_BOARD_MAX_MM = (50.0, 35.0)
+
+# 自然语言需求草案的持久化元数据。旧的手写/独立结构化需求没有 draft，
+# 仍按既有语义加载；只有由 requirement_from_text 生成的草案才带 draft，
+# 用于把显式字段遗漏和原文指纹一起保存下来。
+DRAFT_SCHEMA = "asda-requirement-draft-v1"
+DRAFT_STATUSES = {"parsed", "needs_confirmation", "confirmed"}
 
 
 PRIORITY_KEYS = ("cost", "performance", "gpio", "simplicity", "evidence")
@@ -64,6 +71,12 @@ class Requirement:
     # 原文明确、但模型抽取遗漏的字段。与 unconfirmed 分开保存，便于报告
     # 区分“领域默认值待确认”和“显式约束遗漏”。
     pending_fields: tuple[str, ...] = ()
+    # 草案来源：structured=旧的手写/独立结构化需求；parsed=自然语言已解析但
+    # 仍有领域默认值待确认；needs_confirmation=原文显式字段遗漏；confirmed=
+    # 显式遗漏字段已经用户确认并通过重新校验。
+    draft_status: str = "structured"
+    source_sha256: str | None = None
+    confirmed_fields: tuple[str, ...] = ()
     priorities: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_PRIORITIES))
 
     @property
@@ -145,6 +158,85 @@ def _as_int(value: Any, field_name: str) -> int:
     return value
 
 
+def _path_set(values: tuple[str, ...] | list[str] | None) -> tuple[str, ...]:
+    return tuple(sorted({
+        str(item).strip() for item in (values or ()) if str(item).strip()
+    }))
+
+
+def text_sha256(text: str) -> str:
+    """自然语言需求的原文指纹；只存哈希，不把原文写入需求文件。"""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def build_requirement_draft(
+    text: str,
+    pending_fields: tuple[str, ...] | list[str] = (),
+    *,
+    status: str | None = None,
+    confirmed_fields: tuple[str, ...] | list[str] = (),
+) -> dict[str, Any]:
+    """构造可持久化的草案元数据；pending 非空时状态必须是待确认。"""
+    pending = _path_set(pending_fields)
+    confirmed = _path_set(confirmed_fields)
+    if set(pending) & set(confirmed):
+        raise DomainError("待确认字段与已确认字段不能重叠")
+    if status is None:
+        status = "needs_confirmation" if pending else "parsed"
+    if status not in DRAFT_STATUSES:
+        raise DomainError(f"未知需求草案状态：{status!r}")
+    if pending and status != "needs_confirmation":
+        raise DomainError("存在待确认字段时草案状态必须是 needs_confirmation")
+    if not pending and status == "needs_confirmation":
+        raise DomainError("草案状态为 needs_confirmation 但没有待确认字段")
+    return {
+        "schema": DRAFT_SCHEMA,
+        "status": status,
+        "source_sha256": text_sha256(text),
+        "source_chars": len(text),
+        "pending_fields": list(pending),
+        "confirmed_fields": list(confirmed),
+    }
+
+
+def _read_requirement_draft(
+    raw: dict[str, Any], source: str
+) -> tuple[tuple[str, ...], str | None, str, tuple[str, ...]]:
+    """读取并校验 draft；旧结构化需求没有 draft，直接返回兼容默认值。"""
+    if "draft" not in raw:
+        return (), None, "structured", ()
+    draft = raw.get("draft")
+    if not isinstance(draft, dict):
+        raise DomainError(f"需求草案 draft 必须是映射（来源：{source}）")
+    if draft.get("schema") != DRAFT_SCHEMA:
+        raise DomainError(f"需求草案 schema 不受支持（来源：{source}）")
+    status = str(draft.get("status", "")).strip()
+    if status not in DRAFT_STATUSES:
+        raise DomainError(f"需求草案状态不合法：{status!r}（来源：{source}）")
+    digest = str(draft.get("source_sha256", "")).strip().lower()
+    if len(digest) != 64 or any(ch not in "0123456789abcdef" for ch in digest):
+        raise DomainError(f"需求草案原文指纹不合法（来源：{source}）")
+    source_chars = draft.get("source_chars")
+    if isinstance(source_chars, bool) or not isinstance(source_chars, int) or source_chars < 0:
+        raise DomainError(f"需求草案原文字符数不合法（来源：{source}）")
+    pending_raw = draft.get("pending_fields", [])
+    confirmed_raw = draft.get("confirmed_fields", [])
+    for key, value in (("pending_fields", pending_raw), ("confirmed_fields", confirmed_raw)):
+        if not isinstance(value, list) or not all(
+            isinstance(item, str) and item.strip() for item in value
+        ):
+            raise DomainError(f"需求草案 {key} 必须是字段路径列表（来源：{source}）")
+    pending = _path_set(pending_raw)
+    confirmed = _path_set(confirmed_raw)
+    if set(pending) & set(confirmed):
+        raise DomainError(f"需求草案的待确认字段与已确认字段重叠（来源：{source}）")
+    if status == "needs_confirmation" and not pending:
+        raise DomainError(f"需求草案标记待确认但没有 pending_fields（来源：{source}）")
+    if status in {"parsed", "confirmed"} and pending:
+        raise DomainError(f"需求草案状态 {status} 不能携带 pending_fields（来源：{source}）")
+    return pending, digest, status, confirmed
+
+
 def load_requirement(path: str | Path) -> Requirement:
     path = Path(path)
     if not path.is_file():
@@ -161,19 +253,41 @@ def requirement_from_mapping(
     *,
     source: str = "<mapping>",
     pending_fields: tuple[str, ...] | list[str] = (),
+    draft_status: str | None = None,
+    source_sha256: str | None = None,
+    confirmed_fields: tuple[str, ...] | list[str] = (),
 ) -> Requirement:
     """唯一的需求校验入口：YAML 文件与自然语言抽取都走这里，不另开第二套规则。
 
     ``pending_fields`` 只由来源校验模块提供，表示“原文明确但模型遗漏”的字段。
-    这些字段不会被默认值静默补齐，而是并入 ``unconfirmed``，让决策进入
-    ``needs_confirmation``，不得生成 DesignPlan。
+    ``draft`` 是 requirement_from_text 写入 YAML 的元数据；加载时必须把其中的
+    pending_fields 一并恢复，否则重新加载后会把未确认约束静默当成已确认。
     """
     if not isinstance(raw, dict):
         raise DomainError(f"需求顶层必须是映射（来源：{source}）")
 
-    extra_pending = tuple(sorted({
-        str(item).strip() for item in (pending_fields or ()) if str(item).strip()
-    }))
+    draft_pending, draft_sha, persisted_status, draft_confirmed = _read_requirement_draft(raw, source)
+    extra_pending = _path_set(tuple(pending_fields or ()) + draft_pending)
+    extra_confirmed = _path_set(tuple(confirmed_fields or ()) + draft_confirmed)
+    if set(extra_pending) & set(extra_confirmed):
+        raise DomainError(f"待确认字段与已确认字段重叠（来源：{source}）")
+    if source_sha256 is not None:
+        normalized_sha = str(source_sha256).strip().lower()
+        if len(normalized_sha) != 64 or any(ch not in "0123456789abcdef" for ch in normalized_sha):
+            raise DomainError(f"原文指纹不合法（来源：{source}）")
+        if draft_sha is not None and normalized_sha != draft_sha:
+            raise DomainError(f"原文指纹与需求草案不一致（来源：{source}）")
+        draft_sha = normalized_sha
+    if extra_pending:
+        final_draft_status = "needs_confirmation"
+    elif extra_confirmed:
+        final_draft_status = "confirmed"
+    elif draft_status is not None:
+        if draft_status not in DRAFT_STATUSES | {"structured"}:
+            raise DomainError(f"未知需求草案状态：{draft_status!r}（来源：{source}）")
+        final_draft_status = draft_status
+    else:
+        final_draft_status = persisted_status
 
     array = raw.get("array")
     host = raw.get("host")
@@ -448,5 +562,8 @@ def requirement_from_mapping(
         parameter_sources=sources,
         unconfirmed=unconfirmed,
         pending_fields=extra_pending,
+        draft_status=final_draft_status,
+        source_sha256=draft_sha,
+        confirmed_fields=extra_confirmed,
         priorities=priorities,
     )

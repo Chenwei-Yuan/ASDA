@@ -2,6 +2,8 @@
 
 基线：`fde3119`（V0.6.1 定向整改后）。
 
+> V0.6.3 已补上 `requirement_from_text` 的草案持久化，`pending_fields` 现在随 YAML 保存并在 `load_requirement` 恢复；见 [v063_draft_persistence.md](v063_draft_persistence.md)。本文保留 V0.6.2 的校验设计。
+
 本轮只做离线代码、测试和文档整改：不调用付费模型、不启动 E02、不运行真实 EDA、不打板/下单、不推送 GitHub。
 
 ## 1. 问题与目标
