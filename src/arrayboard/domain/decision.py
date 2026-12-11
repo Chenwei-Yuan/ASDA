@@ -22,6 +22,7 @@ class CandidateDecision:
     evidence_level: str = ""
     evidence_note: str = ""
     limitations: list[str] = field(default_factory=list)
+    score_inputs: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         data = {
@@ -29,6 +30,7 @@ class CandidateDecision:
             "display": self.display,
             "status": self.status,
             "score": None if self.score is None else round(self.score, 3),
+            "score_inputs": dict(self.score_inputs),
             "reasons": list(self.reasons),
             "warnings": list(self.warnings),
             "evidence_level": self.evidence_level,
@@ -77,14 +79,26 @@ def _clamp(value: float, low: float = 0.0, high: float = 1.0) -> float:
     return max(low, min(high, value))
 
 
-def _score(result: ElectricalResult, topology: Topology, req: Requirement) -> float:
+def _score(
+    result: ElectricalResult, topology: Topology, req: Requirement
+) -> tuple[float, dict[str, Any]]:
     max_cost = req.max_cost_cny if req.max_cost_cny is not None else max(50.0, result.cost_high_cny * 2)
     cost_score = 1.0 - _clamp(result.cost_mid_cny / max_cost)
     if req.min_fps is None:
         performance_score = 1.0
+        performance_basis = "not_required"
+        fps_used = None
     else:
-        performance_score = _clamp(result.max_fps / (req.min_fps * 2.0))
-    gpio_score = 1.0 - _clamp(result.gpio_needed / max(req.gpio_available, 1))
+        # min_fps 是完整数据输出帧率，不是扫描上限；未建模时不能参与评分。
+        if req.fps_basis == "scan":
+            fps_used = result.scan_fps
+            performance_basis = "scan_fps_accepted"
+        else:
+            fps_used = result.output_fps
+            performance_basis = "output_fps"
+        performance_score = 0.0 if fps_used is None else _clamp(fps_used / (req.min_fps * 2.0))
+    # GPIO 评分必须使用数字控制引脚，ADC 单独计，不能用总信号引脚数。
+    gpio_score = 1.0 - _clamp(result.digital_gpio_needed / max(req.gpio_available, 1))
     simplicity_score = 1.0 - _clamp((result.mux_count + result.connector_count) / 12.0)
     evidence_score = topology.evidence_rank / 3.0
     weighted = (
@@ -94,7 +108,21 @@ def _score(result: ElectricalResult, topology: Topology, req: Requirement) -> fl
         + req.priorities["simplicity"] * simplicity_score
         + req.priorities["evidence"] * evidence_score
     )
-    return weighted * 100.0
+    inputs = {
+        "cost_mid_cny": result.cost_mid_cny,
+        "cost_limit_cny": req.max_cost_cny,
+        "performance_basis": performance_basis,
+        "fps_used": fps_used,
+        "min_fps": req.min_fps,
+        "gpio_basis": "digital_gpio_needed",
+        "gpio_used": result.digital_gpio_needed,
+        "gpio_available": req.gpio_available,
+        "adc_needed": result.adc_needed,
+        "total_signal_pins": result.gpio_needed,
+        "mux_count": result.mux_count,
+        "connector_count": result.connector_count,
+    }
+    return weighted * 100.0, inputs
 
 
 class DecisionEngine:
@@ -102,6 +130,34 @@ class DecisionEngine:
         self.knowledge = knowledge or KnowledgeBase.load()
 
     def evaluate(self, req: Requirement) -> DecisionResult:
+        # 未知宿主是硬阻塞，不应先被“宿主字段未确认”掩盖成 needs_confirmation。
+        if not req.host_valid and any("不在 config/hosts.yaml" in issue for issue in req.host_issues):
+            reason = "；".join(req.host_issues)
+            candidates = [
+                CandidateDecision(
+                    topology_id=topology.id,
+                    display=topology.display,
+                    status="excluded",
+                    score=None,
+                    reasons=[reason],
+                    calculations=None,
+                    evidence_level=topology.evidence_level,
+                    evidence_note=topology.evidence_note,
+                    limitations=list(topology.limitations),
+                )
+                for topology in self.knowledge.topologies.values()
+            ]
+            return DecisionResult(
+                requirement=req,
+                status="blocked",
+                selected_topology=None,
+                candidates=candidates,
+                explanation=["宿主不在支持库，拒绝生成候选或数值。"],
+                blocking_reasons=[reason],
+                score_weights=dict(req.priorities),
+                knowledge_version=self.knowledge.updated,
+            )
+
         if req.unconfirmed:
             candidates = [
                 CandidateDecision(
@@ -181,13 +237,17 @@ class DecisionEngine:
                 )
             else:
                 calc = calculate(topology, req)
-                reasons.extend(calc.conditional_reasons)
                 hard = calc.hard_failures
                 reasons.extend(hard)
                 if hard:
                     status = "excluded"
+                elif calc.pending_reasons:
+                    # 约束缺少证据（如未给板框、未给输出开销）时既不是通过也不是硬失败。
+                    status = "needs_confirmation"
+                    reasons.extend(calc.pending_reasons)
                 elif calc.conditional_reasons:
                     status = "conditional"
+                    reasons.extend(calc.conditional_reasons)
                 elif topology.evidence_rank < required_rank:
                     status = "excluded"
                     reasons.append(
@@ -197,12 +257,16 @@ class DecisionEngine:
                     status = "eligible"
                     reasons.append("硬约束通过")
 
-            score = _score(calc, topology, req) if status == "eligible" and calc else None
+            score = None
+            score_inputs: dict[str, Any] = {}
+            if status == "eligible" and calc:
+                score, score_inputs = _score(calc, topology, req)
             decisions.append(CandidateDecision(
                 topology_id=topology.id,
                 display=topology.display,
                 status=status,
                 score=score,
+                score_inputs=score_inputs,
                 reasons=reasons,
                 warnings=list(calc.warnings) if calc else [],
                 calculations=calc,
@@ -215,12 +279,22 @@ class DecisionEngine:
         eligible.sort(key=lambda c: (-(c.score or 0), c.calculations.cost_mid_cny, c.topology_id))
         selected = eligible[0] if eligible else None
         conditional = [c for c in decisions if c.status == "conditional"]
+        pending = [c for c in decisions if c.status == "needs_confirmation"]
 
         if selected:
             status = "selected"
             selected_topology = selected.topology_id
             blocking_reasons: list[str] = []
             explanation = self._explain_selected(req, selected, decisions)
+        elif pending:
+            status = "needs_confirmation"
+            selected_topology = None
+            blocking_reasons = [
+                f"{c.topology_id}: {reason}" for c in pending for reason in c.reasons
+            ] + ["存在待确认约束；补齐参数后重新计算，不得进入 DesignPlan。"]
+            explanation = [
+                "电气计算已完成，但帧率/板框等关键约束缺少证据，无法判定为满足硬约束，已标为待确认。"
+            ]
         elif conditional:
             status = "conditional"
             selected_topology = None
@@ -276,10 +350,27 @@ class DecisionEngine:
                 f"{calc.output_fps:.1f} FPS。"
             )
         if req.min_fps is not None:
-            lines.append(
-                f"性能：需求 ≥{req.min_fps:g} FPS；扫描上限 {calc.scan_fps:.1f} FPS。"
-            )
+            if req.fps_basis == "scan":
+                lines.append(
+                    f"性能：需求 ≥{req.min_fps:g} FPS；用户显式接受按扫描上限 {calc.scan_fps:.1f} FPS 验收"
+                    + (f"（完整输出另为 {calc.output_fps:.1f} FPS）。" if calc.output_fps is not None else "（完整输出开销未计入）。")
+                )
+            else:
+                lines.append(
+                    f"性能：需求 ≥{req.min_fps:g} FPS；扫描上限 {calc.scan_fps:.1f} FPS，"
+                    f"完整输出 {calc.output_fps:.1f} FPS；评分使用完整输出帧率。"
+                )
         lines.append(f"成本：估算 ¥{calc.cost_low_cny:g}–{calc.cost_high_cny:g}（{calc.cost_status}）。")
+        if calc.output_fps is not None:
+            lines.append(
+                f"评分口径：数字 GPIO {calc.digital_gpio_needed}（不是总信号 {calc.gpio_needed}），"
+                f"性能 {calc.output_fps:.1f} FPS（不是扫描 {calc.scan_fps:.1f} FPS）。"
+            )
+        else:
+            lines.append(
+                f"评分口径：数字 GPIO {calc.digital_gpio_needed}（不是总信号 {calc.gpio_needed}），"
+                f"完整输出帧率未建模（不是扫描 {calc.scan_fps:.1f} FPS）。"
+            )
         if calc.board_area_mm2 is None:
             lines.append(f"机械：电极中心距 {req.pitch_mm:g} mm；未提供板框上限，仅记录器件占位。")
         else:
@@ -292,10 +383,11 @@ class DecisionEngine:
 
         rejected = [c for c in decisions if c.topology_id != selected.topology_id]
         for candidate in rejected:
-            if candidate.status in {"not_implemented", "conditional", "excluded"} and candidate.reasons:
+            if candidate.status in {"not_implemented", "conditional", "excluded", "needs_confirmation"} and candidate.reasons:
                 label = {
                     "not_implemented": "未实现",
-                    "conditional": "待确认",
+                    "conditional": "预算待确认",
+                    "needs_confirmation": "待确认",
                     "excluded": "排除",
                 }[candidate.status]
                 lines.append(f"{label} {candidate.topology_id}：{candidate.reasons[0]}。")

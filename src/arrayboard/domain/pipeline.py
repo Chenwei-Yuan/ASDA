@@ -118,7 +118,8 @@ def verify_plan_against_decision(
     checks.append(_check(
         "board_within_limit",
         True,
-        spec.board.width_mm <= requirement.board_max_mm[0]
+        requirement.board_max_mm is not None
+        and spec.board.width_mm <= requirement.board_max_mm[0]
         and spec.board.height_mm <= requirement.board_max_mm[1],
     ))
     return PlanConsistency(all(item["ok"] for item in checks), checks)

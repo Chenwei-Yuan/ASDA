@@ -8,9 +8,10 @@ import sys
 from time import perf_counter
 from pathlib import Path
 
-from .agent import spec_from_text
+from .agent import evaluate_text, spec_from_text
 from .backend import RunResult
 from .domain.decision import DecisionEngine
+from .domain.feedback import build_feedback
 from .domain.knowledge import DomainError, KnowledgeBase
 from .domain.pipeline import build_plan_from_decision
 from .domain.requirements import load_requirement
@@ -30,8 +31,10 @@ def _resolve_backend_name(args) -> str:
     """显式 --backend 优先；需要真实 EDA 时默认 native_cli，否则保持离线 mock。"""
     if getattr(args, "backend", None):
         return args.backend
-    if getattr(args, "command", None) == "decide-run":
-        return "native_cli"
+    if getattr(args, "command", None) in {"decide-run", "agent-run"}:
+        return "native_cli" if getattr(args, "command", None) == "decide-run" else (
+            "native_cli" if getattr(args, "pcb", False) or getattr(args, "reopen", False) else "mock"
+        )
     return "native_cli" if getattr(args, "pcb", False) or getattr(args, "reopen", False) else "mock"
 
 
@@ -222,6 +225,27 @@ def _decision_artifacts(result, requirement, out: Path) -> None:
     )
 
 
+def _write_feedback(out: Path, feedback) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "feedback.json").write_text(
+        json.dumps(feedback.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+
+def _print_feedback(feedback) -> None:
+    if feedback is None:
+        return
+    if feedback.issues:
+        print("待确认/失败项：")
+        for item in feedback.issues:
+            print(f"  - {item}")
+    if feedback.actions:
+        print("下一步建议（不会自动放宽约束）：")
+        for action in feedback.actions:
+            print(f"  - [{action.code}] {action.message}")
+    print(f"纠错状态：attempt {feedback.attempt}/{feedback.max_attempts}；{feedback.next_step}")
+
+
 def _spec_cross_check(path: str | Path, requirement, result) -> dict:
     """对用户提供的旧 spec 做交叉核对，不作为 DesignPlan 的来源。"""
     spec = load_spec(path)
@@ -247,6 +271,7 @@ def cmd_decide(args) -> int:
     _decision_artifacts(result, requirement, out)
 
     consistent = result.status == "selected"
+    feedback = build_feedback(requirement, result)
     payload = result.to_dict()
     if args.spec:
         if result.status == "selected":
@@ -259,6 +284,7 @@ def cmd_decide(args) -> int:
             payload["spec_cross_check"] = _spec_cross_check(args.spec, requirement, result)
             consistent = consistency.ok and payload["spec_cross_check"]["ok"]
             payload["plan_consistency"]["ok"] = consistent
+            feedback = build_feedback(requirement, result, consistency=consistency)
             print(f"DesignPlan（决策驱动）：{out / 'plan.json'}（一致性 {consistent}）")
         else:
             consistent = False
@@ -268,6 +294,8 @@ def cmd_decide(args) -> int:
             }
             print(f"未生成 DesignPlan：决策状态 {result.status}")
 
+    payload["feedback"] = feedback.to_dict()
+    _write_feedback(out, feedback)
     (out / "decision.json").write_text(
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
     )
@@ -279,8 +307,97 @@ def cmd_decide(args) -> int:
         print("阻塞原因：")
         for line in result.blocking_reasons:
             print(f"  - {line}")
+    _print_feedback(feedback)
     print(f"决策证据：{out / 'decision.json'}")
     return 0 if result.status == "selected" and consistent else 1
+
+
+def cmd_agent_run(args) -> int:
+    """自然语言 → Requirement → 决策 → DesignPlan → 可选真实执行。"""
+    args.backend = _resolve_backend_name(args)
+    out = Path(args.out) if args.out else Path("build") / "v050" / "agent" / "run"
+    out.mkdir(parents=True, exist_ok=True)
+    outcome = evaluate_text(
+        args.text,
+        out / "requirement.yaml",
+        use_llm=args.llm,
+        knowledge_path=args.knowledge,
+        config_dir=args.config,
+    )
+    result = outcome.decision
+    _decision_artifacts(result, outcome.requirement, out)
+
+    print(f"需求：{outcome.requirement.title or outcome.requirement.name}"
+          f"（{outcome.requirement.rows}×{outcome.requirement.cols}）")
+    print(f"决策：{result.status}，选择 {result.selected_topology or '无'}")
+    for line in result.explanation:
+        print(f"  - {line}")
+    if result.blocking_reasons:
+        print("阻塞原因：")
+        for line in result.blocking_reasons:
+            print(f"  - {line}")
+
+    if outcome.plan is not None:
+        (out / "plan.json").write_text(
+            json.dumps(outcome.plan.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    if outcome.consistency is not None:
+        (out / "plan_consistency.json").write_text(
+            json.dumps(outcome.consistency.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+
+    if result.status != "selected":
+        if outcome.feedback:
+            _write_feedback(out, outcome.feedback)
+            _print_feedback(outcome.feedback)
+        print("BLOCKED：自然语言需求未得到 selected 决策，拒绝进入 EDA。", file=sys.stderr)
+        (out / "agent.json").write_text(
+            json.dumps(outcome.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        return 3
+
+    if outcome.plan is None or outcome.consistency is None or not outcome.consistency.ok:
+        feedback = build_feedback(
+            outcome.requirement, result,
+            consistency=outcome.consistency,
+            run_errors=outcome.plan_error,
+        )
+        _write_feedback(out, feedback)
+        _print_feedback(feedback)
+        (out / "agent.json").write_text(
+            json.dumps(outcome.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        print("FAIL：决策与 DesignPlan 不一致，拒绝进入 EDA。", file=sys.stderr)
+        return 4
+
+    backend = _backend(args)
+    run_result = backend.run(
+        outcome.plan,
+        Path(args.project_dir) if args.project_dir else None,
+    )
+    _print_result(run_result)
+    ok = _reopen_generated(args, backend, outcome.plan, run_result)
+    if not ok:
+        feedback = build_feedback(
+            outcome.requirement, result,
+            consistency=outcome.consistency,
+            run_errors=run_result.errors or ["真实 EDA 执行或独立重开未通过"],
+        )
+        _write_feedback(out, feedback)
+        _print_feedback(feedback)
+        outcome.feedback = feedback
+        (out / "agent.json").write_text(
+            json.dumps(outcome.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        return 1
+
+    if outcome.feedback:
+        _write_feedback(out, outcome.feedback)
+    (out / "agent.json").write_text(
+        json.dumps(outcome.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    print(f"完成：{out}")
+    return 0
 
 
 def cmd_decide_run(args) -> int:
@@ -299,6 +416,9 @@ def cmd_decide_run(args) -> int:
             print(f"  - {line}")
 
     if result.status != "selected":
+        feedback = build_feedback(requirement, result)
+        _write_feedback(out, feedback)
+        _print_feedback(feedback)
         print("BLOCKED：决策未选中候选，拒绝进入真实 EDA。", file=sys.stderr)
         return 3
 
@@ -311,6 +431,9 @@ def cmd_decide_run(args) -> int:
     )
     print(f"DesignPlan（决策驱动）：{out / 'plan.json'}（一致性 {consistency.ok}）")
     if not consistency.ok:
+        feedback = build_feedback(requirement, result, consistency=consistency)
+        _write_feedback(out, feedback)
+        _print_feedback(feedback)
         for item in consistency.checks:
             if not item["ok"]:
                 print(
@@ -323,7 +446,17 @@ def cmd_decide_run(args) -> int:
     backend = _backend(args)
     run_result = backend.run(plan, Path(args.project_dir) if args.project_dir else None)
     _print_result(run_result)
-    return 0 if _reopen_generated(args, backend, plan, run_result) else 1
+    ok = _reopen_generated(args, backend, plan, run_result)
+    if not ok:
+        feedback = build_feedback(
+            requirement, result,
+            consistency=consistency,
+            run_errors=run_result.errors or ["真实 EDA 执行或独立重开未通过"],
+        )
+        _write_feedback(out, feedback)
+        _print_feedback(feedback)
+        return 1
+    return 0
 
 
 def cmd_knowledge(args) -> int:
@@ -400,6 +533,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", default=None, help="决策证据目录")
     p.set_defaults(func=cmd_decide)
 
+    p = sub.add_parser("agent-run", help="自然语言需求 → 决策 → DesignPlan → 可选执行")
+    p.add_argument("text", help="自然语言需求")
+    p.add_argument("--out", default=None, help="需求、决策、计划与反馈证据目录")
+    p.add_argument("--knowledge", default=None, help="领域知识 YAML")
+    p.add_argument("--config", default=None)
+    p.add_argument("--backend", choices=["mock", "lceda", "native_cli", "eprj3"], default=None,
+                   help="缺省时离线用 mock；带 --pcb/--reopen 用 native_cli")
+    p.add_argument("--project-dir", default=None)
+    p.add_argument("--cli", default=None)
+    p.add_argument("--headless", action="store_true")
+    p.add_argument("--pcb", action="store_true")
+    p.add_argument("--route", action="store_true")
+    p.add_argument("--reopen", action="store_true")
+    p.add_argument("--llm", action="store_true", help="使用 LLM 解析；未设置 LLM_API_KEY 时失败")
+    p.set_defaults(func=cmd_agent_run)
+
     p = sub.add_parser("decide-run", help="决策直接驱动 DesignPlan 与真实 EDA")
     p.add_argument("--requirements", required=True, help="需求 YAML")
     p.add_argument("--knowledge", default=None, help="领域知识 YAML")
@@ -438,7 +587,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if getattr(args, "command", None) in {"run", "run-all", "decide-run"}:
+    if getattr(args, "command", None) in {"run", "run-all", "decide-run", "agent-run"}:
         # 先解析默认后端，再做 --pcb/--reopen 校验；否则未显式 --backend 会被误判为 mock。
         args.backend = _resolve_backend_name(args)
     if getattr(args, "reopen", False) and args.backend not in {"lceda", "native_cli", "eprj3"}:
