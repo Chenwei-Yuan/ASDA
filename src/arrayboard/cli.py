@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .agent import spec_from_text
 from .backend import RunResult
+from .execution import NativeCliBackend
 from .lceda import LcedaBackend, new_run_dir, retain_input, write_json
 from .mock import MockBackend
 from .netlist import verify_netlist
@@ -21,11 +22,26 @@ def _add_spec_arg(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("spec", help="YAML 规格文件路径")
 
 
+def _resolve_backend_name(args) -> str:
+    """显式 --backend 优先；需要真实 EDA 时默认 native_cli，否则保持离线 mock。"""
+    if getattr(args, "backend", None):
+        return args.backend
+    return "native_cli" if getattr(args, "pcb", False) or getattr(args, "reopen", False) else "mock"
+
+
 def _backend(args):
-    if args.backend == "mock":
+    name = _resolve_backend_name(args)
+    args.backend = name
+    if name == "mock":
         return MockBackend(root=args.out)
-    return LcedaBackend(cli=args.cli, root=args.out, headless=args.headless, with_pcb=args.pcb,
-                        with_route=getattr(args, "route", False))
+    if name == "eprj3":
+        from .eprj3 import Eprj3Backend
+        return Eprj3Backend(cli=args.cli, root=args.out)
+    inner = LcedaBackend(cli=args.cli, root=args.out, headless=args.headless, with_pcb=args.pcb,
+                         with_route=getattr(args, "route", False))
+    if name == "native_cli":
+        return NativeCliBackend(inner)
+    return inner
 
 
 def _print_result(result: RunResult) -> None:
@@ -89,7 +105,7 @@ def _plan_for_run(args, path: str | Path) -> DesignPlan:
     try:
         return build_plan(load_spec(path), config_dir=args.config)
     except SpecError as exc:
-        if args.backend == "lceda":
+        if args.backend in {"lceda", "native_cli", "eprj3"}:
             directory = new_run_dir(getattr(args, "project_dir", None) or args.out, "invalid-spec")
             retain_input(path, directory)
             write_json(directory / "execution.json", {
@@ -134,6 +150,7 @@ def cmd_reopen(args) -> int:
 
 
 def cmd_run(args) -> int:
+    args.backend = _resolve_backend_name(args)
     plan = _plan_for_run(args, args.spec)
     backend = _backend(args)
     result = backend.run(plan, Path(args.project_dir) if args.project_dir else None)
@@ -142,6 +159,7 @@ def cmd_run(args) -> int:
 
 
 def cmd_run_all(args) -> int:
+    args.backend = _resolve_backend_name(args)
     specs_dir = Path(args.specs_dir)
     files = sorted(specs_dir.glob("*.yaml"))
     if not files:
@@ -210,7 +228,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("run", help="生成一个案例")
     _add_spec_arg(p)
-    p.add_argument("--backend", choices=["mock", "lceda"], default="mock")
+    p.add_argument("--backend", choices=["mock", "lceda", "native_cli", "eprj3"], default=None,
+                   help="显式后端；缺省时纯离线用 mock，--pcb/--reopen 用 native_cli")
     p.add_argument("--config", default=None)
     p.add_argument("--out", default=None, help="案例输出根目录")
     p.add_argument("--project-dir", default=None, help="指定输出目录（真实模式从此目录下创建独立案例）")
@@ -223,7 +242,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("run-all", help="跑 specs 目录下全部案例")
     p.add_argument("--specs-dir", default="specs")
-    p.add_argument("--backend", choices=["mock", "lceda"], default="mock")
+    p.add_argument("--backend", choices=["mock", "lceda", "native_cli", "eprj3"], default=None,
+                   help="显式后端；缺省时纯离线用 mock，--pcb/--reopen 用 native_cli")
     p.add_argument("--config", default=None)
     p.add_argument("--out", default=None)
     p.add_argument("--cli", default=None)
@@ -262,10 +282,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if getattr(args, "reopen", False) and args.backend != "lceda":
-        parser.error("--reopen 需要 --backend lceda")
-    if getattr(args, "pcb", False) and getattr(args, "backend", "lceda") != "lceda":
-        parser.error("--pcb 需要 --backend lceda")
+    if getattr(args, "reopen", False) and args.backend not in {"lceda", "native_cli", "eprj3"}:
+        parser.error("--reopen 需要真实 EDA 后端")
+    if getattr(args, "pcb", False) and getattr(args, "backend", "lceda") not in {"lceda", "native_cli", "eprj3"}:
+        parser.error("--pcb 需要真实 EDA 后端")
     if getattr(args, "route", False) and not getattr(args, "pcb", False):
         parser.error("--route 需要 --pcb")
     try:

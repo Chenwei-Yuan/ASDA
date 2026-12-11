@@ -1,0 +1,56 @@
+{
+  "schema": "asda-third-party-lock/v1",
+  "captured_at": "2026-12-11T00:00:00+08:00",
+  "note": "源码不进入 ASDA 仓库；路径相对于 01_参赛仓库。",
+  "components": [
+    {
+      "name": "easyeda-eprj3-skill",
+      "version": "2.2.11",
+      "commit": "acb1ed3a8c25cd4365cff95198885e46902b054d",
+      "license": "MIT",
+      "path": "../04_第三方技术调研/01_源码/easyeda-eprj3-skill",
+      "usage": "runtime",
+      "entrypoints": ["scripts/build.js", "scripts/eda.js"]
+    },
+    {
+      "name": "easyeda-agent",
+      "version": "1.25.2",
+      "commit": "87bc690563209ef0f53366357198d89409ce2d79",
+      "license": "MIT",
+      "path": "../04_第三方技术调研/01_源码/easyeda-agent",
+      "usage": "evaluated-not-integrated"
+    },
+    {
+      "name": "easyeda-schematic-review-skill",
+      "version": "0.0.2",
+      "commit": "9158d0ee061f625abb6438081d93ace17ceb7297",
+      "license": "Apache-2.0",
+      "path": "../04_第三方技术调研/01_源码/easyeda-schematic-review-skill",
+      "usage": "evaluated-not-integrated"
+    },
+    {
+      "name": "easyeda-cli-skill",
+      "version": null,
+      "commit": "0bbcd31e0903db6b4ca2db35129d8a68fea27bb0",
+      "license": "Apache-2.0",
+      "path": "../04_第三方技术调研/01_源码/easyeda-cli-skill",
+      "usage": "evaluated-only"
+    },
+    {
+      "name": "easyeda-mcp",
+      "version": "0.1.0.dev2026101901",
+      "commit": "424ea0c367fc260973c0a1a6e830dddaa10939ef",
+      "license": "Apache-2.0",
+      "path": "../04_第三方技术调研/01_源码/easyeda-mcp",
+      "usage": "not-integrated"
+    },
+    {
+      "name": "pcbpilot",
+      "version": "0.12.11",
+      "commit": "a1137f25a72ce19aec57d375f7f34b5a486dc656",
+      "license": "MIT + Apache-2.0 fragments",
+      "path": "../04_第三方技术调研/01_源码/pcbpilot",
+      "usage": "not-integrated"
+    }
+  ]
+}

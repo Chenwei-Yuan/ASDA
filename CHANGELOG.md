@@ -2,6 +2,21 @@
 
 本项目遵循语义化版本。日期为对应版本的开发完成日期；仓库提交时间以 Git 记录为准。
 
+## 2026-12-11 — V0.3.0 开源复用最小集成验证
+
+- 新增 `ExecutionBackend` 协议、`BackendFingerprint` 与 `NativeCliBackend`；`native_cli` 只是 `LcedaBackend` 的适配层，既有 `RunResult` 行为不变。
+- 新增 `Eprj3Backend`：DesignPlan→design.json、系统库实例化、placed-only PCB、客户端自动布线、属性注入、逐引脚网表、DRC、独立重开与 Gerber/BOM/PnP 导出。
+- 4×4 eprj3：17/17 网布通、DRC 0、143 走线/10 过孔、网表 76 引脚 0 差异。
+- 8×8 对照：native 25/25、271 走线/36 过孔、DRC 0、重开一致；eprj3 23/25、DRC 1 组 Connection Error。**不替换 native_cli。**
+- 新增 `THIRD_PARTY_NOTICES.md`、`third_party.lock.json`；版本升至 0.3.0。
+- 纯离线 `run` 仍默认 `mock`；带 `--pcb/--reopen` 时默认 `native_cli`，保留 V0.2.3 回归行为。
+
+## 2026-12-09 — 仓库初始化复核整改
+
+- 同步包版本至 0.2.3，保持现有代码和命令标识符不变。
+- 修正 README、AGENTS 的三案完整布线与重开复现命令，区分当前回归基线与本届研发目标。
+- 在 ACCEPTANCE 中补充 ASDA 立项目标验收表，历史验收原样保留；新增目标按真实完成状态记录。
+
 ## 2026-12-09 — GitHub 仓库初始化
 
 - 建立公开仓库，保留 V0.1 → V0.2.3 的连续开发提交。

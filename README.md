@@ -6,7 +6,7 @@
 
 ASDA 面向阵列感知采集板（电阻式触觉阵列、传感器矩阵等）的重复性工程设计：把阵列规模、宿主板、板框和接口约束，转换为可打开、可检查、可复现的嘉立创EDA专业版工程，并以网表、DRC、铜箔连通性和独立重开结果作为交付判据。
 
-当前仓库是 ASDA 的工程技术基线，版本 **V0.2.3**（原「阵列板 Copilot」）。已打通 Arduino Nano + CD4051 的 4×4、8×8、16×16 三个案例；模型自主决策、STM32 适配和多架构规划仍在研发中，尚未实现。
+当前仓库是 ASDA 的工程技术基线，版本 **V0.3.0**（原「阵列板 Copilot」），V0.2.3 保留为回归基线。已打通 Arduino Nano + CD4051 的 4×4、8×8、16×16 三个案例；V0.3.0 新增 `ExecutionBackend` 与 eprj3 影子后端。模型自主决策、STM32 适配和多架构规划仍在研发中，尚未实现。
 
 ## 1. 真实场景与工程痛点
 
@@ -29,6 +29,8 @@ YAML 规格
   → planner.py    电气规划：复用器、地址、INH、分压、去耦、连接器
   → config/       器件与宿主引脚：立创编号、MPN、封装、焊盘、Nano 排针
   → lceda.py + js/  在 EDA 内创建原理图 / PCB / 布局 / 自动布线
+  → execution.py  统一后端协议与工具链指纹；native_cli 适配层
+  → eprj3.py + js/eprj3_*.js  实验后端：eprj3 工程生成 + 客户端布线/导出
   → netlist.py / report.py  网表比对、BOM 双源核对、DRC 汇总
   → archive.py    归档工程与证据，独立会话重开复验
 ```
@@ -39,6 +41,8 @@ YAML 规格
 | `src/arrayboard/planner.py` | 行列扫描拓扑、地址与使能分配、分压与去耦、连接器规划 |
 | `src/arrayboard/agent.py` | 自然语言 → 受限规格 YAML；默认规则解析，可选 LLM 接口，仅做规格解析 |
 | `src/arrayboard/lceda.py` | EDA CLI 会话、工程创建、器件检索、原理图与 PCB 执行、回读 |
+| `src/arrayboard/execution.py` | `ExecutionBackend` 协议、版本/commit/EDA/超时指纹、`native_cli` 适配 |
+| `src/arrayboard/eprj3.py` | 实验后端：DesignPlan→design.json、eprj3 调用、属性注入、网表/DRC/重开/导出 |
 | `src/arrayboard/pcb.py` | PCB 关联、布局、板框与 Nano 机械约束、焊盘与网络核对 |
 | `src/arrayboard/route.py` | 布线分类、优先级、重试阶梯与铜箔几何连通性判定 |
 | `src/arrayboard/netlist.py` | 目标网表与真实 Protel2 网表逐网络比对 |
@@ -59,7 +63,9 @@ YAML 规格
 
 执行顺序按阶段推进：真实硬件验证 → 工程闭环 → 经验抽象为规则与测试 → Agent 实现 → 竞赛验收。当前处于"真实硬件与工程闭环"阶段，Agent 的自主决策尚未实现。
 
-**范围边界：** 本届只做两层 PCB；只支持 Arduino Nano 宿主与 CD4051 扫描架构；四层、六层板教程仅作工具学习参考，不纳入本届开发范围。两层板无法满足约束时，报告冲突，不强行给出合格结论。
+**当前版本能力：** V0.3.0 仍只支持 Arduino Nano 宿主与 CD4051 扫描架构。真实后端 `native_cli` 为默认；带 `--pcb/--reopen` 时若未显式指定 `--backend`，自动使用 `native_cli`。纯离线 `run` 仍默认 `mock`，以保留 V0.2.3 回归行为。`eprj3` 是实验后端，未替换默认链路。
+
+**本届研发范围：** 聚焦阵列感知采集硬件，仅做两层 PCB；基于真实硬件验证逐步扩展 STM32、单路 TIA 等采集架构，多通道模拟前端为待评估路线。四层、六层板教程仅作工具学习参考。两层板无法满足约束时，报告冲突，不强行给出合格结论。
 
 ## 4. 当前已经实现
 
@@ -70,10 +76,12 @@ YAML 规格
 - **真实 PCB 生成与布局。** 建立 Board 关联、导入器件与网络、按板框和 Nano 机械约束计算初始布局，核对焊盘、网络、板框闭合与铜层数。
 - **自动布线调用与独立验收。** 调用编辑器官方自动布线引擎，按 `PWR / GND / ADC / ADDR / ELECTRODE` 分类给定优先级和层方向，失败时按阶梯重试；布线后按真实焊盘形状和线宽重建铜箔，检查逐网单岛、跨网接触和游离铜。
 - **工程闭环验收。** 网表逐网络差异、BOM 双源核对、原理图/PCB DRC、磁盘落盘记录数核对、独立会话重开比对，全部有结构化输出。
-- **离线回归测试。** 不依赖 EDA 的 60 项测试可通过 `scripts/test.ps1 -Offline` 运行。
+- **离线回归测试。** 不依赖 EDA 的 65 项测试可通过 `scripts/test.ps1 -Offline` 运行。
 - **自然语言入口（受限）。** 规则解析可把"8×8、板框 50×35"转成规格 YAML；可选 `--llm` 调用 OpenAI 兼容接口，仅用于规格解析，不参与拓扑与布局决策。
 
 V0.2.2 实测（2026-12-08，EDA 4.1.126 半离线模式）：4×4 为 214 走线 / 21 过孔，8×8 为 260 / 34，16×16 为 635 / 125；三案飞线均为 0，PCB DRC 均为 0 违规，全部网络单岛连通，独立重开一致。V0.2.3 对 8×8 做制造前整改后为 271 走线 / 36 过孔，25 个网络全部单岛，独立重开 `matches_original=true`。
+
+V0.3.0 对照（2026-12-11，同一 `08x08_nano.yaml`）：`native_cli` 271 走线 / 36 过孔 / 0 飞线 / 25 网单岛 / DRC 0 / 重开一致；`eprj3` 23/25 网、DRC 1 组 Connection Error、192 走线 / 17 过孔。4×4 的 eprj3 可 17/17 布通且 DRC 0，但 8×8 不达标，因此**不整体替换 `native_cli`**。详见 `02_开发记录/2026-12-11_ASDA_V0.3.0_最小集成验证报告.md`。
 
 以上是软件与 EDA 工程层面的结果，**不代表实物已打样、电气性能已达标或具备量产能力**。
 
@@ -131,13 +139,13 @@ $env:LCEDA_CLI = 'D:/lceda-pro/lceda-pro.exe'
 生成 8×8 原理图 + PCB，自动布线并独立重开复验：
 
 ```powershell
-.\scripts\lceda.ps1 -Arguments @('run','specs/08x08_nano.yaml','--backend','lceda','--pcb','--route','--reopen','--headless')
+.\scripts\lceda.ps1 -Arguments @('run','specs/08x08_nano.yaml','--backend','native_cli','--pcb','--route','--reopen','--headless')
 ```
 
 三案全跑：
 
 ```powershell
-.\scripts\lceda.ps1 -Arguments @('run-all','--backend','lceda','--headless','--pcb')
+.\scripts\lceda.ps1 -Arguments @('run-all','--backend','native_cli','--headless','--pcb','--route','--reopen')
 ```
 
 完整参数与输出说明见 [ACCEPTANCE.md](ACCEPTANCE.md)。真实案例默认输出到 `build/lceda/`，每次运行创建独立的时间戳目录。
