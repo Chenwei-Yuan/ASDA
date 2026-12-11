@@ -154,7 +154,7 @@ def _minimal_trace_evidence(tmp_path: Path) -> tuple[Path, Path]:
     return evidence, project
 
 
-@pytest.mark.parametrize("mutation", ["drc_total", "ratline", "reopen_drc", "connectivity"])
+@pytest.mark.parametrize("mutation", ["drc_total", "ratline", "reopen_drc", "connectivity", "malformed_json"])
 def test_traceability_fails_closed_on_missing_evidence(tmp_path, mutation):
     evidence, project = _minimal_trace_evidence(tmp_path)
     if mutation == "drc_total":
@@ -163,6 +163,8 @@ def test_traceability_fails_closed_on_missing_evidence(tmp_path, mutation):
         payload = json.loads((evidence / "pcb_route_verdict.json").read_text(encoding="utf-8"))
         payload["metrics"].pop("ratline_count")
         (evidence / "pcb_route_verdict.json").write_text(json.dumps(payload), encoding="utf-8")
+    elif mutation == "malformed_json":
+        (evidence / "pcb_route_drc.json").write_text("{", encoding="utf-8")
     elif mutation == "reopen_drc":
         payload = json.loads((evidence / "reopen/pcb_reopen_routing.json").read_text(encoding="utf-8"))
         payload.pop("drc")
