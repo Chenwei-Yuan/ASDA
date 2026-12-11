@@ -1,0 +1,259 @@
+{
+  "version": "2.0.0",
+  "projectId": "fixture00000000000000000000000000000000000000000000000000000000",
+  "components": {
+    "g1": {
+      "props": {
+        "Designator": "C1",
+        "Footprint": "C0603",
+        "Supplier Part": "C30926",
+        "Manufacturer Part": "0603B104K500NT",
+        "Value": "100nF",
+        "Manufacturer": "FH(风华)"
+      },
+      "altLibs": {},
+      "pinInfoMap": {
+        "1": {
+          "net": "+5V"
+        },
+        "2": {
+          "net": "GND"
+        }
+      }
+    },
+    "g2": {
+      "props": {
+        "Designator": "C2",
+        "Footprint": "C0603",
+        "Supplier Part": "C30926",
+        "Manufacturer Part": "0603B104K500NT",
+        "Value": "100nF",
+        "Manufacturer": "FH(风华)"
+      },
+      "altLibs": {},
+      "pinInfoMap": {
+        "1": {
+          "net": "+5V"
+        },
+        "2": {
+          "net": "GND"
+        }
+      }
+    },
+    "g3": {
+      "props": {
+        "Designator": "J1",
+        "Footprint": "HDR-TH_8P-P2.54-V-M",
+        "Supplier Part": "C492407",
+        "Manufacturer Part": "PZ254V-11-08P",
+        "Value": "PZ254V-11-08P",
+        "Manufacturer": "XFCN(兴飞)"
+      },
+      "altLibs": {},
+      "pinInfoMap": {
+        "5": {
+          "net": "COL_0"
+        },
+        "6": {
+          "net": "COL_1"
+        },
+        "7": {
+          "net": "COL_2"
+        },
+        "8": {
+          "net": "COL_3"
+        },
+        "1": {
+          "net": "ROW_0"
+        },
+        "2": {
+          "net": "ROW_1"
+        },
+        "3": {
+          "net": "ROW_2"
+        },
+        "4": {
+          "net": "ROW_3"
+        }
+      }
+    },
+    "g4": {
+      "props": {
+        "Designator": "JH1",
+        "Footprint": "HDR-TH_15P-P2.54-V-F",
+        "Supplier Part": "C2932676",
+        "Manufacturer Part": "KH-2.54FH-1X15P-H8.5",
+        "Value": "KH-2.54FH-1X15P-H8.5",
+        "Manufacturer": "kinghelm(金航标)"
+      },
+      "altLibs": {},
+      "pinInfoMap": {
+        "12": {
+          "net": "+5V"
+        },
+        "4": {
+          "net": "ADC"
+        },
+        "14": {
+          "net": "GND"
+        }
+      }
+    },
+    "g5": {
+      "props": {
+        "Designator": "JH2",
+        "Footprint": "HDR-TH_15P-P2.54-V-F",
+        "Supplier Part": "C2932676",
+        "Manufacturer Part": "KH-2.54FH-1X15P-H8.5",
+        "Value": "KH-2.54FH-1X15P-H8.5",
+        "Manufacturer": "kinghelm(金航标)"
+      },
+      "altLibs": {},
+      "pinInfoMap": {
+        "8": {
+          "net": "CA_A"
+        },
+        "7": {
+          "net": "CA_B"
+        },
+        "6": {
+          "net": "CA_C"
+        },
+        "12": {
+          "net": "GND"
+        },
+        "11": {
+          "net": "RA_A"
+        },
+        "10": {
+          "net": "RA_B"
+        },
+        "9": {
+          "net": "RA_C"
+        }
+      }
+    },
+    "g6": {
+      "props": {
+        "Designator": "R1",
+        "Footprint": "R0603",
+        "Supplier Part": "C25804",
+        "Manufacturer Part": "0603WAF1002T5E",
+        "Value": "10kΩ",
+        "Manufacturer": "UNI-ROYAL(厚声)"
+      },
+      "altLibs": {},
+      "pinInfoMap": {
+        "1": {
+          "net": "ADC"
+        },
+        "2": {
+          "net": "GND"
+        }
+      }
+    },
+    "g7": {
+      "props": {
+        "Designator": "U1",
+        "Footprint": "SOIC-16_L9.9-W3.9-P1.27-LS6.0-BL",
+        "Supplier Part": "C21379",
+        "Manufacturer Part": "CD4051BM96",
+        "Value": "CD4051BM96",
+        "Manufacturer": "TI(德州仪器)"
+      },
+      "altLibs": {},
+      "pinInfoMap": {
+        "16": {
+          "net": "+5V"
+        },
+        "3": {
+          "net": "ADC"
+        },
+        "6": {
+          "net": "GND"
+        },
+        "7": {
+          "net": "GND"
+        },
+        "8": {
+          "net": "GND"
+        },
+        "11": {
+          "net": "RA_A"
+        },
+        "10": {
+          "net": "RA_B"
+        },
+        "9": {
+          "net": "RA_C"
+        },
+        "13": {
+          "net": "ROW_0"
+        },
+        "14": {
+          "net": "ROW_1"
+        },
+        "15": {
+          "net": "ROW_2"
+        },
+        "12": {
+          "net": "ROW_3"
+        }
+      }
+    },
+    "g8": {
+      "props": {
+        "Designator": "U2",
+        "Footprint": "SOIC-16_L9.9-W3.9-P1.27-LS6.0-BL",
+        "Supplier Part": "C21379",
+        "Manufacturer Part": "CD4051BM96",
+        "Value": "CD4051BM96",
+        "Manufacturer": "TI(德州仪器)"
+      },
+      "altLibs": {},
+      "pinInfoMap": {
+        "16": {
+          "net": "+5V"
+        },
+        "3": {
+          "net": "+5V"
+        },
+        "11": {
+          "net": "CA_A"
+        },
+        "10": {
+          "net": "CA_B"
+        },
+        "9": {
+          "net": "CA_C"
+        },
+        "13": {
+          "net": "COL_0"
+        },
+        "14": {
+          "net": "COL_1"
+        },
+        "15": {
+          "net": "COL_2"
+        },
+        "12": {
+          "net": "COL_3"
+        },
+        "6": {
+          "net": "GND"
+        },
+        "7": {
+          "net": "GND"
+        },
+        "8": {
+          "net": "GND"
+        }
+      }
+    }
+  },
+  "designRule": {},
+  "differentialPair": [],
+  "netClass": {},
+  "equalLengthNetGroup": {},
+  "differentialPairGroups": []
+}
