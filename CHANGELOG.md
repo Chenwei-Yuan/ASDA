@@ -2,6 +2,17 @@
 
 本项目遵循语义化版本。日期为对应版本的开发完成日期；仓库提交时间以 Git 记录为准。
 
+## 2026-12-11 — V0.5.0-A Agent 核心研发
+
+- 新增 `agent-run`：中文需求 → Requirement → 参数来源确认 → 领域决策 → DesignPlan；旧 `parse`/`spec_from_text` 保留，LLM 仅做需求抽取。
+- 修复输出帧率门禁：缺失 `output_overhead_ms` 且要求帧率时返回 `needs_confirmation`，不再用扫描上限冒充完整输出帧率；显式 `fps_basis: scan` 才允许按扫描验收。
+- 修复缺失板框门禁：`board_max_mm` 缺失返回 `needs_confirmation`；只有显式 `accept_default_board: true` 才使用默认 50×35 mm。
+- 评分改为使用 `digital_gpio_needed` 与完整 `output_fps`；新增 `score_inputs` 审计字段，`fps_basis=scan` 时解释与评分输入一致。
+- 新增 `domain/feedback.py`：有限次、可审计纠错；最多 2 次，只接受用户显式 overrides，不自动放宽硬约束、不加预算、不把失败工程标记为成功。
+- 新增 `tests/test_agent_v050.py` 10 项测试；离线回归 96 passed（V0.4.1 的 86 + 新增 10）。
+- 完成一次自然语言驱动的 4×4 `native_cli` 真实闭环：17/17 网、215 走线/20 过孔、0 飞线、DRC 0、独立重开一致，65.0 s；指纹 ASDA 0.5.0 / commit `c187061`。
+- 保留 `native_cli` 默认后端、EPRJ3 实验后端、V0.3.0 冻结基线和 V0.2.3 回归基线；未完成 Codex B 制造模块与 J1 制造文件完整性检查。
+
 ## 2026-12-11 — V0.4.1 领域计算修复与决策执行闭环
 
 - 修正 GPIO 统计：16×16 为 6 地址 + 4 INH = 10 数字 GPIO，另 1 ADC，合计 11 信号；4×16 / 16×8 为 8 数字 + 1 ADC = 9。`gpio_available` 明确只统计数字 GPIO，ADC 另行校验。
