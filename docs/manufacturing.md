@@ -240,7 +240,9 @@ ASDA_SCHEMATIC_REVIEW_SKILL=<skill_dir> PYTHONPATH=src \
 PYTHONPATH=src ../01_参赛仓库/.venv/Scripts/python.exe -m pytest --ignore=tests/test_real_cli.py -q
 ```
 
-覆盖：ZIP 损坏/截断、钻孔缺失、BOM 属性缺失、PnP 缺件/越界、工程版本不一致、导出失败、路径越界（工程根、输出根、文件名、ZIP 条目）、包哈希复算、人工放行拒绝、`.enet` 与 Protel2 不一致、真实 XLSX/UTF-16 PnP 解析、审查适配器离线运行。
+覆盖：ZIP 损坏/截断、钻孔缺失、BOM 属性缺失、PnP 缺件/越界、工程版本不一致、导出失败、路径越界（工程根、输出根、文件名、ZIP 条目）、包哈希复算、人工放行拒绝、`.enet` 与 Protel2 不一致、真实 XLSX/UTF-16 PnP 解析、审查适配器离线运行、制造 JS 契约（Node mock EDA）。
+
+夹具来源说明：`gerber.zip` / `bom.xlsx` / `pnp.csv` 是 V0.3.0 真实 EDA 导出；`netlist.net` 与 `design.enet` 由该 4×4 设计的 `expected.net` 连接关系派生，用于让 BOM/PnP/网表交叉校验可复现，**不代表一次真实的 `.enet` 导出**。真实 `.enet` 的字段差异（尤其物料属性缺失）已在第 8 节列为 J1 待验证项。
 
 ## 8. 已知限制 / 待 J1 验证
 
