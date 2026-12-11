@@ -8,8 +8,9 @@
 |---|---|
 | `cases.yaml` | 11 个冻结案例、期望字段、Mock 响应；真实实验也使用同一份案例 |
 | `llm_mock_v060.yaml` | Mock provider，无密钥，预算 0 |
+| `llm_real_deepseek_v41_flash.yaml` | 2026-12-11 首次真实实验配置；密钥只引用环境变量，预算 0.50 元 |
 | `budget_plan.md` | 按冻结案例估算的付费预算建议 |
-| `go_no_go.md` | 付费 LLM 实验与 E02 的 GO/NO-GO 清单 |
+| `go_no_go.md` | 首次真实实验、第二轮与 E02 的 GO/NO-GO 清单 |
 
 ## Mock 运行
 
@@ -29,30 +30,42 @@ python -m arrayboard.llm_eval `
 - `llm_preflight.json`：门禁检查；
 - `llm_config.json`：配置快照（只记录 key 是否存在，不记录值）。
 
-## 真实实验（本轮不执行）
+## 真实实验（2026-12-11 已执行）
 
-必须同时满足：
+本轮配置：`llm_real_deepseek_v41_flash.yaml`。
 
-1. 用户明确批准模型、provider、预算和试次窗口；
-2. 另建真实配置，`provider` 为 `openai` 或 `bailian`，`allow_paid: true`，`budget_yuan > 0`，单价按实际合同填写；
-3. 密钥只放在 `api_key_env` 指向的环境变量，不写入仓库、聊天或命令历史；
-4. 使用冻结的 `cases.yaml` 和同一 prompt；不得把 `expected`/`mock_response` 发给模型；
-5. 配置稳定的 `budget_ledger`（仓库外或固定证据路径）；首次为空，多轮累计；更换 `--out` 不得重置授权总预算；
-6. 显式传入 `--mode real --i-know-this-costs-money`。
+- provider：`bailian`；
+- 模型：`deepseek-v4.1-flash`；
+- 端点：E01 已实际使用的华北2（北京）工作空间 compatible-mode；
+- `enable_thinking: false`；`max_output_tokens: 2048`；
+- 单价：输入 2 元/百万 Token，输出 8 元/百万 Token；
+- 预算 0.50 元；固定账本在 `02_开发记录/证据_2026-12-11_V0.6.0-LLM-REAL/budget_ledger.json`。
+
+分两阶段执行，C01 只调用一次：
 
 ```powershell
 python -m arrayboard.llm_eval `
-  --config <真实配置>.yaml `
+  --config experiments\llm_v060\llm_real_deepseek_v41_flash.yaml `
   --mode real `
-  --out build\v060\llm_eval\real `
+  --case-ids C01_normal_4x4 `
+  --out <证据目录>\step01_c01 `
+  --i-know-this-costs-money
+
+python -m arrayboard.llm_eval `
+  --config experiments\llm_v060\llm_real_deepseek_v41_flash.yaml `
+  --mode real `
+  --case-ids C02_normal_8x8,C03_chinese_numerals,C04_complex_units,C05_missing_rref,C06_missing_board,C07_conflicting_array,C08_unsupported_host,C09_unsupported_arch,C10_low_budget,C11_missing_output_overhead `
+  --out <证据目录>\step02_c02_c11 `
   --i-know-this-costs-money
 ```
 
-真实运行前先确认 `llm_preflight.json` 全部 `ok`；任何预算不足、缺少密钥、协议错误都应停止，不降低门禁换取通过。
+真实运行前先确认 `llm_preflight.json` 全部 `ok`；任何预算不足、缺少密钥、网络/协议错误都应停止，不重试、不降低门禁。
+
+**本轮结果摘要：** 11/11 `HTTP 200`、`usage.source=api`，7,077 Token，0.021642 元；B 字段 0.8889、语义阻断 1.0、错误放行 0；但存在 C01/C11 补造未要求字段，第二轮需先修复。
 
 ## 口径
 
 - A 组：确定性规则解析，不调用模型。
 - B 组：LLM 需求理解 + 同一 `requirement_from_mapping` / `DecisionEngine` / `DesignPlan`。
-- 本轮 B 组为冻结 Mock；只能验证流程和评分器，不能证明真实 LLM 增益。
+- 2026-12-11 真实轮 B 组为 `deepseek-v4.1-flash`；此前 Mock 结果只验证流程和评分器，不能证明真实 LLM 增益。
 - 不把 ASDA 实验与 3D-ViTac E01/E02 混算。

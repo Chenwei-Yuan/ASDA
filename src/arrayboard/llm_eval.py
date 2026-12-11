@@ -500,7 +500,11 @@ def _write_summary_markdown(path: Path, result: dict[str, Any]) -> None:
         "- 语义阻断只统计 `semantic_block`；`model_error`、`network_error`、`budget_error`、"
         "`gate_error`、`parse_error`、`validation_error`、`plan_error` 均不计正确识别需求。",
         "- Mock 结果只验证协议/门禁/评分器/流程，不是真实 LLM 增益。",
-        "- 真实实验必须另行授权，并使用冻结的 cases.yaml、prompt 哈希和预算账本。",
+        (
+            "- 本轮真实实验已获用户授权，并使用冻结的 cases.yaml、prompt 哈希和固定预算账本。"
+            if result["meta"]["mode"] != "mock"
+            else "- 真实实验必须另行授权，并使用冻结的 cases.yaml、prompt 哈希和预算账本。"
+        ),
         "- 本实验只测“需求理解 + 同一 ASDA 决策引擎”，不是从零自主绘制任意电路。",
     ]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
