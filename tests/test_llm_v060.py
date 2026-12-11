@@ -490,6 +490,39 @@ def test_case_ids_selects_only_requested_case(tmp_path, monkeypatch):
     assert len(transport.calls) == 1
 
 
+def test_real_request_does_not_contain_expected_or_mock_answer(tmp_path, monkeypatch):
+    import yaml
+
+    monkeypatch.setenv("V060_TEST_KEY", "not-a-real-key")
+    cases = yaml.safe_load(CASES_PATH.read_text(encoding="utf-8"))["cases"]
+    first = cases[0]
+    transport = FakeTransport(payload={
+        "choices": [{"message": {
+            "role": "assistant",
+            "content": json.dumps(first["mock_response"], ensure_ascii=False),
+        }}],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+    })
+    run_experiment(
+        CASES_PATH,
+        tmp_path,
+        config=_config(
+            allow_paid=True,
+            budget_yuan=1.0,
+            budget_ledger=str(tmp_path / "budget.json"),
+        ),
+        mode="real",
+        paid_authorized=True,
+        transport=transport,
+        case_ids=[first["id"]],
+    )
+    request_text = transport.calls[0]["body"].decode("utf-8")
+    assert first["text"] in request_text
+    assert "expected" not in request_text
+    assert "mock_response" not in request_text
+    assert "eval-4x4-normal" not in request_text
+
+
 def test_network_failure_is_not_counted_as_semantic_block(tmp_path):
     class BrokenTransport(ScriptedTransport):
         def __init__(self):
