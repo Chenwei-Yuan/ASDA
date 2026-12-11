@@ -10,6 +10,9 @@ from pathlib import Path
 
 from .agent import spec_from_text
 from .backend import RunResult
+from .domain.decision import DecisionEngine
+from .domain.knowledge import DomainError, KnowledgeBase
+from .domain.requirements import load_requirement
 from .execution import NativeCliBackend
 from .lceda import LcedaBackend, new_run_dir, retain_input, write_json
 from .mock import MockBackend
@@ -209,6 +212,65 @@ def cmd_verify(args) -> int:
     return 0
 
 
+def cmd_decide(args) -> int:
+    requirement = load_requirement(args.requirements)
+    knowledge = KnowledgeBase.load(args.knowledge)
+    result = DecisionEngine(knowledge).evaluate(requirement)
+    out = Path(args.out) if args.out else Path("build") / "v040" / "decisions" / requirement.name
+    out.mkdir(parents=True, exist_ok=True)
+    payload = result.to_dict()
+
+    if args.spec:
+        spec = load_spec(args.spec)
+        plan = build_plan(spec, config_dir=args.config)
+        (out / "plan.json").write_text(
+            json.dumps(plan.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        selected = result.selected
+        calc = selected.calculations if selected else None
+        consistent = bool(
+            calc
+            and spec.rows == requirement.rows
+            and spec.cols == requirement.cols
+            and spec.mux_count == calc.mux_count
+            and spec.connector_count == calc.connector_count
+        )
+        payload["plan_consistency"] = {
+            "ok": consistent,
+            "spec": str(args.spec),
+            "plan_mux_count": spec.mux_count,
+            "decision_mux_count": calc.mux_count if calc else None,
+            "plan_connector_count": spec.connector_count,
+            "decision_connector_count": calc.connector_count if calc else None,
+        }
+        print(f"DesignPlan：{out / 'plan.json'}（一致性 {consistent}）")
+
+    (out / "decision.json").write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    print(f"需求：{requirement.title or requirement.name}（{requirement.rows}×{requirement.cols}）")
+    print(f"决策：{result.status}，选择 {result.selected_topology or '无'}")
+    for line in result.explanation:
+        print(f"  - {line}")
+    if result.blocking_reasons:
+        print("阻塞原因：")
+        for line in result.blocking_reasons:
+            print(f"  - {line}")
+    print(f"决策证据：{out / 'decision.json'}")
+    return 0 if result.status == "selected" else 1
+
+
+def cmd_knowledge(args) -> int:
+    knowledge = KnowledgeBase.load(args.knowledge)
+    summary = knowledge.summary()
+    if args.json_out:
+        Path(args.json_out).write_text(
+            json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="arrayboard",
@@ -264,6 +326,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--pcb", action="store_true", help="同时重开并核对关联的 PCB")
     p.set_defaults(func=cmd_reopen)
 
+    p = sub.add_parser("decide", help="按需求生成候选拓扑与选择依据（离线）")
+    p.add_argument("--requirements", required=True, help="需求 YAML")
+    p.add_argument("--knowledge", default=None, help="领域知识 YAML")
+    p.add_argument("--spec", default=None, help="可选：复用现有 DesignPlan 的规格 YAML")
+    p.add_argument("--config", default=None)
+    p.add_argument("--out", default=None, help="决策证据目录")
+    p.set_defaults(func=cmd_decide)
+
+    p = sub.add_parser("knowledge", help="输出领域知识库摘要")
+    p.add_argument("--knowledge", default=None)
+    p.add_argument("--json-out", default=None)
+    p.set_defaults(func=cmd_knowledge)
+
     p = sub.add_parser("parse", help="自然语言 -> YAML 规格")
     p.add_argument("text")
     p.add_argument("--out", required=True)
@@ -282,6 +357,9 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if getattr(args, "command", None) in {"run", "run-all"}:
+        # 先解析默认后端，再做 --pcb/--reopen 校验；否则未显式 --backend 会被误判为 mock。
+        args.backend = _resolve_backend_name(args)
     if getattr(args, "reopen", False) and args.backend not in {"lceda", "native_cli", "eprj3"}:
         parser.error("--reopen 需要真实 EDA 后端")
     if getattr(args, "pcb", False) and getattr(args, "backend", "lceda") not in {"lceda", "native_cli", "eprj3"}:
@@ -292,6 +370,9 @@ def main(argv: list[str] | None = None) -> int:
         return int(args.func(args))
     except SpecError as exc:
         print(f"规格错误：{exc}", file=sys.stderr)
+        return 2
+    except DomainError as exc:
+        print(f"领域错误：{exc}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         print("已中断", file=sys.stderr)

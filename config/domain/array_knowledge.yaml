@@ -1,0 +1,199 @@
+version: 1
+updated: 2026-12-11
+scope: ASDA V0.4.0 公开领域知识基线。只保留公开仓库证据、器件公开资料与通用设计假设；私有织物实验数据不进入本文件。
+
+sources:
+  asda_acceptance:
+    title: ASDA 验收表（V0.2.2/V0.2.3/V0.3.0）
+    path: ACCEPTANCE.md
+    evidence_level: eda_validated
+  cd4051_datasheet:
+    title: Texas Instruments CD4051B datasheet
+    path: https://www.ti.com/lit/ds/symlink/cd4051b.pdf
+    evidence_level: design_reviewed
+  cd4067_datasheet:
+    title: Texas Instruments CD4067B datasheet
+    path: https://www.ti.com/lit/ds/symlink/cd4067b.pdf
+    evidence_level: design_reviewed
+  adg706_datasheet:
+    title: Analog Devices ADG706/ADG707 datasheet
+    path: https://www.analog.com/media/en/technical-documentation/data-sheets/ADG706_707.pdf
+    evidence_level: design_reviewed
+  tlv9062_datasheet:
+    title: Texas Instruments TLV9062 datasheet
+    path: https://www.ti.com/lit/ds/symlink/tlv9062.pdf
+    evidence_level: design_reviewed
+  topology_notes:
+    title: 候选拓扑公开说明
+    path: docs/domain/topology_candidates.md
+    evidence_level: design_docs
+
+knowledge:
+  - id: asda_cd4051_eda
+    category: eda_validated
+    statement: ASDA 已有 4×4、8×8、16×16 的 Arduino Nano + CD4051 DesignPlan、PCB、布线与独立重开证据。
+    evidence: ACCEPTANCE.md 的 V0.2.2/V0.2.3 节；V0.3.0 native 8×8 为 25/25 网、DRC 0、重开一致。
+    sources: [asda_acceptance]
+    limits: 只证明 EDA 工程闭环，不证明实物电气性能、量产能力或最优拓扑。
+
+  - id: cd4051_5v_logic
+    category: design_assumption
+    statement: CD4051B 在 5 V 单电源下可直接由 5 V 逻辑驱动；3.3 V 宿主需要独立电源与电平转换，不能直接互连。
+    evidence: CD4051B datasheet 的电源/逻辑输入范围。
+    sources: [cd4051_datasheet]
+    limits: 具体电平转换器件与上电顺序未在本仓库验证。
+
+  - id: cd4051_ron
+    category: design_assumption
+    statement: CD4051B 的导通电阻随电源电压、温度和通道变化；分压读数包含开关导通电阻与走线电阻，不能当作理想开关。
+    evidence: CD4051B datasheet 的 Ron 典型值/曲线。
+    sources: [cd4051_datasheet]
+    limits: 本仓库未对 Ron 做实物标定；计算中的 125 Ω 只作预算参数。
+
+  - id: cd4067_candidate
+    category: candidate
+    statement: CD4067B 提供 16 通道/颗，可用两颗覆盖 16×16 的行列选择；属于候选架构，尚未进入 ASDA DesignPlan。
+    evidence: CD4067B datasheet；docs/domain/topology_candidates.md。
+    sources: [cd4067_datasheet, topology_notes]
+    limits: 仅器件能力与架构级资料；未见 ASDA 工程生成、布线、DRC 或实物验收。
+
+  - id: advanced_tia_candidate
+    category: candidate
+    statement: ADG706 + TLV9062 单路 TIA 是主动等电位读出候选；属于候选架构，尚未进入 ASDA DesignPlan。
+    evidence: ADG706/ADG707 与 TLV9062 datasheet；docs/domain/topology_candidates.md。
+    sources: [adg706_datasheet, tlv9062_datasheet, topology_notes]
+    limits: 原理级资料；Rf/Cf、建立时间、饱和、噪声与多路扩展均未验证。
+
+  - id: r_ref_unknown
+    category: design_assumption
+    statement: 压阻阵列的单像素静息/按压电阻未标定，R_ref 只能作为起始档并通过实测确定，不能把某一阻值写成已验证最佳值。
+    evidence: 通用分压设计约束；本仓库不包含私有织物实测数据。
+    sources: [topology_notes]
+    limits: 需要固定电阻夹具与同一片阵列的对照实验。
+
+  - id: frame_budget
+    category: design_assumption
+    statement: 帧率由建立时间、ADC 转换、通道切换与通信开销共同决定；目标 FPS 不是已达到指标。
+    evidence: 通用扫描时序预算；docs/domain/topology_candidates.md。
+    sources: [topology_notes]
+    limits: 未做固件/USB 实测；建立时间按拓扑默认值估算。
+
+  - id: crosstalk_unresolved
+    category: design_assumption
+    statement: 未选行列浮置会形成电阻旁路；主动等电位只能降低理想电阻阵列的寄生通路，不能保证连续压阻层与机械扩散完全无串扰。
+    evidence: 通用阵列读出约束；docs/domain/topology_candidates.md。
+    sources: [topology_notes]
+    limits: 本仓库无完整串扰数据；需固定电阻夹具与实物对照。
+
+topologies:
+  cd4051_single:
+    display: CD4051 基础扫描（Nano 5 V，单级 8 通道/轴）
+    status: supported
+    evidence_level: eda_validated
+    evidence_note: ASDA 4×4/8×8 EDA 通过；实物仅历史小样，整片未在本仓库闭环。
+    family: cd4051
+    channels_per_mux: 8
+    max_rows: 8
+    max_cols: 8
+    supply_v: 5.0
+    logic_v: 5.0
+    adc_bits_min: 10
+    address_gpio_per_axis: 3
+    enable_gpio_per_extra_bank: 1
+    adc_gpio: 1
+    cost_low_cny: 9
+    cost_high_cny: 20
+    excitation_v: 5.0
+    r_on_ohm: 125
+    default_settle_us: 250
+    adc_conversion_us: 112
+    overhead_us: 10
+    source_refs: [cd4051_datasheet, asda_acceptance]
+    limitations:
+      - 5 V 逻辑，不能直接接 3.3 V MCU/ADC。
+      - 未选通道浮置，存在旁路串扰。
+      - 单像素压阻未标定，R_ref 需实测定档。
+
+  cd4051_banked:
+    display: CD4051 多级扩展（Nano 5 V，2 bank/轴，容量 16×16）
+    status: supported
+    evidence_level: eda_validated
+    evidence_note: ASDA 16×16 EDA 通过；实物未在本仓库验证。
+    family: cd4051
+    channels_per_mux: 8
+    max_rows: 16
+    max_cols: 16
+    supply_v: 5.0
+    logic_v: 5.0
+    adc_bits_min: 10
+    address_gpio_per_axis: 3
+    enable_gpio_per_extra_bank: 1
+    adc_gpio: 1
+    cost_low_cny: 17
+    cost_high_cny: 35
+    excitation_v: 5.0
+    r_on_ohm: 125
+    default_settle_us: 250
+    adc_conversion_us: 112
+    overhead_us: 10
+    source_refs: [cd4051_datasheet, asda_acceptance]
+    limitations:
+      - 每轴多 bank 需要独立 INH，GPIO 随 bank 增加。
+      - 5 V 逻辑，不能直接接 3.3 V MCU/ADC。
+      - 16×16 仅 EDA 文件级验证，实物未验证。
+
+  cd4067_divider:
+    display: CD4067 类多通道分压（STM32 3.3 V，16 通道/轴）
+    status: candidate_only
+    evidence_level: design_docs
+    evidence_note: 仅器件资料与公开架构说明；未进入 ASDA DesignPlan，未实物验收。
+    family: cd4067
+    channels_per_mux: 16
+    max_rows: 16
+    max_cols: 16
+    supply_v: 3.3
+    logic_v: 3.3
+    adc_bits_min: 12
+    address_gpio_per_axis: 4
+    enable_gpio_per_extra_bank: 1
+    adc_gpio: 1
+    cost_low_cny: 90
+    cost_high_cny: 185
+    excitation_v: 3.3
+    r_on_ohm: 80
+    default_settle_us: 250
+    adc_conversion_us: 2
+    overhead_us: 10
+    source_refs: [cd4067_datasheet, topology_notes]
+    limitations:
+      - 未进入本轮可选后端；需先完成 ASDA DesignPlan 与实物验证。
+      - 16 通道模块的 EN/SIG/通道排列需按实物核对。
+      - 高阻档可能需要缓冲；未验证。
+
+  advanced_tia:
+    display: Advanced 模拟采集（ADG706 + TLV9062 单路 TIA，3.3 V）
+    status: candidate_only
+    evidence_level: design_docs
+    evidence_note: 仅器件资料与公开架构说明；无 ASDA EDA 或实物证据。
+    family: advanced_tia
+    channels_per_mux: 16
+    max_rows: 16
+    max_cols: 16
+    supply_v: 3.3
+    logic_v: 3.3
+    adc_bits_min: 12
+    address_gpio_per_axis: 4
+    enable_gpio_per_extra_bank: 1
+    adc_gpio: 1
+    cost_low_cny: 155
+    cost_high_cny: 310
+    excitation_v: 3.3
+    r_on_ohm: 6
+    default_settle_us: 250
+    adc_conversion_us: 2
+    overhead_us: 10
+    source_refs: [adg706_datasheet, tlv9062_datasheet, topology_notes]
+    limitations:
+      - 未进入本轮可选后端；单路 TIA 不是 16 路并行 ADC。
+      - Rf/Cf、饱和、噪声与高阻有效码未验证。
+      - 未选列主动钳位、旁路电流与建立时间未实测。

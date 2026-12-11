@@ -2,6 +2,16 @@
 
 本项目遵循语义化版本。日期为对应版本的开发完成日期；仓库提交时间以 Git 记录为准。
 
+## 2026-12-11 — V0.4.0 阵列领域决策引擎
+
+- 冻结 V0.3.0 基线（tag `v0.3.0-baseline`）：`native_cli` 默认真实后端、eprj3 实验后端、离线 solver 局部候选。
+- 新增 `domain/knowledge.py` 与 `config/domain/array_knowledge.yaml`：四类知识分层、10 条知识、4 个拓扑、10 个来源。
+- 新增 `domain/requirements.py`：需求/约束解析；`domain/electrical.py`：通道、GPIO、分压、ADC 量程、灵敏度、帧预算、电流/电平检查。
+- 新增 `domain/decision.py`：硬约束过滤 + 确定性加权评分 + 选择/排除/阻塞理由；`cd4051_single`/`cd4051_banked` 可选，`cd4067_divider`/`advanced_tia` 仅为候选。
+- 新增 `arrayboard decide`、`arrayboard knowledge`；新增 6 个需求案例与 `tests/test_domain.py`。
+- 修复 V0.3.0 CLI 在未显式 `--backend` 时对 `--pcb/--reopen` 的默认后端校验顺序。
+- 复用 `DesignPlan` + `native_cli` 完成 4×4 真实 EDA 回归；离线测试 73 passed。
+
 ## 2026-12-11 — V0.3.0 开源复用最小集成验证
 
 - 新增 `ExecutionBackend` 协议、`BackendFingerprint` 与 `NativeCliBackend`；`native_cli` 只是 `LcedaBackend` 的适配层，既有 `RunResult` 行为不变。

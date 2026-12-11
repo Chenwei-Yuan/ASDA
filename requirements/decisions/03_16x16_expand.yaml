@@ -1,0 +1,30 @@
+name: d03-16x16-expand
+title: 16×16 扩展采集（Nano 5 V，双 bank）
+array:
+  rows: 16
+  cols: 16
+  pitch_mm: 20
+host:
+  board: nano
+  supply_v: 5
+  logic_v: 5
+  adc_bits: 10
+  adc_vref: 5
+  gpio_available: 14
+  adc_channels: 8
+constraints:
+  max_cost_cny: 60
+  min_fps: 10
+  settle_us: 250
+  r_rest_kohm: 18
+  r_press_kohm: 2
+  r_ref_kohm: 10
+  max_supply_ma: 120
+  board_max_mm: [65, 45]
+  require_evidence: eda_validated
+priorities:
+  cost: 0.30
+  performance: 0.30
+  gpio: 0.15
+  simplicity: 0.15
+  evidence: 0.10

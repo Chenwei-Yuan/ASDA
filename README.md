@@ -6,7 +6,7 @@
 
 ASDA 面向阵列感知采集板（电阻式触觉阵列、传感器矩阵等）的重复性工程设计：把阵列规模、宿主板、板框和接口约束，转换为可打开、可检查、可复现的嘉立创EDA专业版工程，并以网表、DRC、铜箔连通性和独立重开结果作为交付判据。
 
-当前仓库是 ASDA 的工程技术基线，版本 **V0.3.0**（原「阵列板 Copilot」），V0.2.3 保留为回归基线。已打通 Arduino Nano + CD4051 的 4×4、8×8、16×16 三个案例；V0.3.0 新增 `ExecutionBackend` 与 eprj3 影子后端。模型自主决策、STM32 适配和多架构规划仍在研发中，尚未实现。
+当前仓库是 ASDA 的工程技术基线，版本 **V0.4.0**（原「阵列板 Copilot」），V0.3.0 保留为冻结基线，V0.2.3 保留为回归基线。已打通 Arduino Nano + CD4051 的 4×4、8×8、16×16 三个案例；V0.4.0 新增阵列领域知识库、候选拓扑决策与确定性电气计算。模型自主决策、STM32 适配和多架构规划仍在研发中，尚未实现。
 
 ## 1. 真实场景与工程痛点
 
@@ -31,6 +31,7 @@ YAML 规格
   → lceda.py + js/  在 EDA 内创建原理图 / PCB / 布局 / 自动布线
   → execution.py  统一后端协议与工具链指纹；native_cli 适配层
   → eprj3.py + js/eprj3_*.js  实验后端：eprj3 工程生成 + 客户端布线/导出
+  → domain/  领域知识、需求/约束、确定性电气计算、候选拓扑决策
   → netlist.py / report.py  网表比对、BOM 双源核对、DRC 汇总
   → archive.py    归档工程与证据，独立会话重开复验
 ```
@@ -43,6 +44,7 @@ YAML 规格
 | `src/arrayboard/lceda.py` | EDA CLI 会话、工程创建、器件检索、原理图与 PCB 执行、回读 |
 | `src/arrayboard/execution.py` | `ExecutionBackend` 协议、版本/commit/EDA/超时指纹、`native_cli` 适配 |
 | `src/arrayboard/eprj3.py` | 实验后端：DesignPlan→design.json、eprj3 调用、属性注入、网表/DRC/重开/导出 |
+| `src/arrayboard/domain/` | 四类知识分层、需求约束、电气计算、候选拓扑选择与阻塞理由 |
 | `src/arrayboard/pcb.py` | PCB 关联、布局、板框与 Nano 机械约束、焊盘与网络核对 |
 | `src/arrayboard/route.py` | 布线分类、优先级、重试阶梯与铜箔几何连通性判定 |
 | `src/arrayboard/netlist.py` | 目标网表与真实 Protel2 网表逐网络比对 |
@@ -69,27 +71,30 @@ YAML 规格
 
 ## 4. 当前已经实现
 
-截至 2026-12-09，以下能力已在真实环境中跑通：
+截至 2026-12-11，以下能力已在真实环境中跑通：
 
 - **规格驱动的电气规划。** 从 YAML 生成 4×4、8×8、16×16 三种阵列的复用器数量、地址/使能分配、分压电阻、去耦电容和连接器方案。
 - **真实 EDA 原理图生成。** 通过嘉立创EDA专业版 CLI 创建独立工程、按立创编号检索器件、放置符号、按真实引脚坐标接线、标记 NC，导出 Protel2 网表和 DRC。
 - **真实 PCB 生成与布局。** 建立 Board 关联、导入器件与网络、按板框和 Nano 机械约束计算初始布局，核对焊盘、网络、板框闭合与铜层数。
 - **自动布线调用与独立验收。** 调用编辑器官方自动布线引擎，按 `PWR / GND / ADC / ADDR / ELECTRODE` 分类给定优先级和层方向，失败时按阶梯重试；布线后按真实焊盘形状和线宽重建铜箔，检查逐网单岛、跨网接触和游离铜。
 - **工程闭环验收。** 网表逐网络差异、BOM 双源核对、原理图/PCB DRC、磁盘落盘记录数核对、独立会话重开比对，全部有结构化输出。
-- **离线回归测试。** 不依赖 EDA 的 65 项测试可通过 `scripts/test.ps1 -Offline` 运行。
+- **离线回归测试。** 不依赖 EDA 的 73 项测试可通过 `scripts/test.ps1 -Offline` 运行。
+- **阵列领域决策（受限）。** 读取公开知识库与需求 YAML，按容量、GPIO、供电/逻辑/ADC、分压量程、帧预算、成本、板框占位做确定性计算；只允许 `cd4051_single`、`cd4051_banked` 进入选择，`cd4067_divider`、`advanced_tia` 仅作候选并明确阻塞。
 - **自然语言入口（受限）。** 规则解析可把"8×8、板框 50×35"转成规格 YAML；可选 `--llm` 调用 OpenAI 兼容接口，仅用于规格解析，不参与拓扑与布局决策。
 
 V0.2.2 实测（2026-12-08，EDA 4.1.126 半离线模式）：4×4 为 214 走线 / 21 过孔，8×8 为 260 / 34，16×16 为 635 / 125；三案飞线均为 0，PCB DRC 均为 0 违规，全部网络单岛连通，独立重开一致。V0.2.3 对 8×8 做制造前整改后为 271 走线 / 36 过孔，25 个网络全部单岛，独立重开 `matches_original=true`。
 
 V0.3.0 对照（2026-12-11，同一 `08x08_nano.yaml`）：`native_cli` 271 走线 / 36 过孔 / 0 飞线 / 25 网单岛 / DRC 0 / 重开一致；`eprj3` 23/25 网、DRC 1 组 Connection Error、192 走线 / 17 过孔。4×4 的 eprj3 可 17/17 布通且 DRC 0，但 8×8 不达标，因此**不整体替换 `native_cli`**。详见 `02_开发记录/2026-12-11_ASDA_V0.3.0_最小集成验证报告.md`。
 
+V0.4.0 决策回归（2026-12-11）：4×4 选 `cd4051_single`（2 mux / 7 GPIO / 1 连接器 / 168.0 FPS，得分 52.5）；8×8 选 `cd4051_single`（2 mux / 7 GPIO / 2 连接器 / 42.0 FPS，得分 63.1）；16×16 选 `cd4051_banked`（4 mux / 9 GPIO / 4 连接器 / 10.50 FPS，得分 53.1）；GPIO 仅 6、3.3 V 宿主、60 FPS 目标三案均明确 `blocked`。同分支复用 `DesignPlan` + `native_cli` 跑通 4×4：17/17 网、215 走线 / 20 过孔、0 飞线、DRC 0、独立重开 `matches_original=true`。以上均为软件/EDA 文件级结果。
+
 以上是软件与 EDA 工程层面的结果，**不代表实物已打样、电气性能已达标或具备量产能力**。
 
 ## 5. 尚未实现
 
-- **模型自主决策。** 当前拓扑、器件和布局由确定性规划器与规则生成；LLM 只做规格解析，不做方案比较、约束取舍和失败改版。
-- **STM32 及其他宿主适配。** 代码与配置目前只支持 Arduino Nano；ESP32 与 CD4067 会被解析器明确拒绝，STM32 尚未接入。
-- **多架构自动选型。** 分压、单路 TIA、多通道模拟前端等读出方案尚未纳入自动规划。
+- **模型自主决策。** 当前候选拓扑由确定性规则和知识库评分产生；LLM 只做规格解析，不生成电气数值、不参与方案比较或失败改版。
+- **STM32 及其他宿主适配。** 代码与配置目前只支持 Arduino Nano 的 DesignPlan 生成；STM32、ESP32 与 CD4067 尚未接入真实 EDA 执行链。
+- **多架构自动选型。** 仅 `cd4051_single`、`cd4051_banked` 可被选择；CD4067 分压与 Advanced TIA 只是 `candidate_only`，未进入 ASDA DesignPlan。
 - **自研布局布线算法。** 布局是规则计算，布线调用编辑器自带引擎；没有自研的布局优化器或布线器。
 - **实物验证与量产签核。** 没有打样、装配、采样精度、串扰、速率、温漂和成本数据；DFM 与量产放行仍需人工审核。
 - **固件与上位机。** 扫描时序只作为设计约束写在文档里，仓库不包含正式固件和采集软件。
@@ -120,12 +125,33 @@ cd ASDA
 .\scripts\test.ps1 -Offline -Arguments @('-q')
 ```
 
-当前基线为 **60 passed**。只做规划或 Mock 回归也可以直接使用项目解释器：
+当前基线为 **73 passed**。只做规划或 Mock 回归也可以直接使用项目解释器：
 
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 -m arrayboard plan specs/16x16_nano.yaml
 .\.venv\Scripts\python.exe -X utf8 -m arrayboard run-all --backend mock
 ```
+
+### 阵列领域决策
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 -m arrayboard knowledge
+.\.venv\Scripts\python.exe -X utf8 -m arrayboard decide `
+  --requirements requirements/decisions/03_16x16_expand.yaml `
+  --out build/v040/decisions/03_16x16_expand
+```
+
+带 `--spec` 时会复用现有 `DesignPlan` 生成 `plan.json`，并核对 mux/连接器数量：
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 -m arrayboard decide `
+  --requirements requirements/decisions/01_4x4_low_cost.yaml `
+  --spec specs/04x04_nano.yaml `
+  --out build/v040/decisions/01_4x4_low_cost
+```
+
+公开仓库只带脱敏知识库。需要加载私有实验知识时，用 `--knowledge` 或环境变量
+`ASDA_DOMAIN_KNOWLEDGE` 指向仓库外文件；私有文件不随仓库分发。
 
 ### 真实 EDA 链路
 

@@ -12,12 +12,17 @@
 ./scripts/setup.ps1
 ./scripts/doctor.ps1
 ./scripts/test.ps1 -Arguments @('-q')
-./scripts/lceda.ps1 -Arguments @('run-all','--backend','lceda','--headless','--pcb','--route','--reopen')
+./scripts/lceda.ps1 -Arguments @('run-all','--backend','native_cli','--headless','--pcb','--route','--reopen')
+.\.venv\Scripts\python.exe -X utf8 -m arrayboard decide --requirements requirements/decisions/03_16x16_expand.yaml
 ```
 
 ## 硬规则
 
 - **不许把 Mock 通过写成真实 EDA 通过。** 真实链路必须有 `lceda-pro doctor` 的 `connected=true`、CLI 返回 JSON、工程截图、验收报告。
+- **V0.3.0 为冻结基线**：`native_cli` 是默认真实后端；`eprj3` 仅实验性，8×8 不达标；easyeda-agent 只保留离线 solver 为局部候选。不得把 eprj3 或 solver 写成已替代 `native_cli`。
+- **V0.4.0 领域决策边界**：只有 `cd4051_single`、`cd4051_banked` 可进入选择；`cd4067_divider`、`advanced_tia` 是 `candidate_only`。不得把候选拓扑或未实测参数写成已验证最佳设计。
+- **数值由确定性代码产生**：`domain/electrical.py` 负责计算，模型不得凭空填电压、GPIO、FPS、成本或灵敏度；信息不足时输出 `blocked`。
+- **私有/公开隔离**：公开仓库只放脱敏 `config/domain/array_knowledge.yaml`；私有实验知识放 `../03_私有领域知识/`，通过 `--knowledge` 或 `ASDA_DOMAIN_KNOWLEDGE` 加载，不得把私有路径/数据写回公开配置。
 - **当前 V0.2.3 回归基线**：Nano + CD4051 + 1×8 接口，4×4/8×8/16×16。保留现有回归行为。
 - **本届研发边界**：阵列感知采集硬件、两层 PCB；STM32 与单路 TIA 按真实工程验证逐步适配，多通道模拟前端先评估。新增架构前补充规则依据和验收测试，不擅自扩大到通用电路、四层或六层板。
 - **旧板只做测试基准**：不得把赛前已有的 8×8 板改名、换壳当作品提交。
