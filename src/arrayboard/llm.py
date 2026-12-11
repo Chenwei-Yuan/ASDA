@@ -381,6 +381,13 @@ class LLMConfig:
             "budget_ledger": self.budget_ledger,
         }
 
+    def request_fingerprint(self) -> str:
+        """冻结实际请求配置的指纹；不含密钥值，也不随密钥是否存在变化。"""
+        snapshot = self.public_dict()
+        snapshot.pop("api_key_present", None)
+        raw = json.dumps(snapshot, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
 
 @dataclass
 class LLMResult:
@@ -391,6 +398,8 @@ class LLMResult:
     elapsed_ms: float
     call_id: str
     status: str = "ok"
+    finish_reason: str | None = None
+    reasoning_tokens: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -400,6 +409,8 @@ class LLMResult:
             "elapsed_ms": self.elapsed_ms,
             "call_id": self.call_id,
             "status": self.status,
+            "finish_reason": self.finish_reason,
+            "reasoning_tokens": self.reasoning_tokens,
             "raw_sha256": hashlib.sha256(
                 self.raw_text.encode("utf-8", errors="replace")
             ).hexdigest(),
@@ -773,6 +784,18 @@ class LLMGate:
         self.config = config
         self.out_dir = Path(out_dir)
         self.out_dir.mkdir(parents=True, exist_ok=True)
+        # 每次启动都落一份不含密钥的请求配置快照；参数变化直接留档。
+        (self.out_dir / "llm_request_config.json").write_text(
+            json.dumps(
+                {
+                    "request_config_sha256": config.request_fingerprint(),
+                    "config": config.public_dict(),
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
         self.transport = transport or (ScriptedTransport({}) if config.provider == "mock" else UrllibTransport())
         self.logger = CallLogger(self.out_dir / "calls.jsonl")
         ledger_path = Path(config.budget_ledger) if config.budget_ledger else self.out_dir / "budget_ledger.json"
@@ -911,8 +934,15 @@ class LLMGate:
             choices = payload.get("choices")
             if not isinstance(choices, list) or not choices:
                 raise LLMProtocolError("LLM 响应缺少 choices")
-            message = choices[0].get("message") if isinstance(choices[0], dict) else None
+            choice = choices[0] if isinstance(choices[0], dict) else {}
+            message = choice.get("message") if isinstance(choice, dict) else None
             content = message.get("content") if isinstance(message, dict) else None
+            finish_reason_raw = choice.get("finish_reason") if isinstance(choice, dict) else None
+            finish_reason = (
+                str(finish_reason_raw).strip()
+                if finish_reason_raw is not None and str(finish_reason_raw).strip()
+                else None
+            )
             if isinstance(content, list):
                 content = "".join(
                     item.get("text", "") if isinstance(item, dict) else str(item)
@@ -941,6 +971,14 @@ class LLMGate:
                 )
                 usage.total_tokens = usage.prompt_tokens + usage.completion_tokens
 
+            details_raw = usage_raw.get("completion_tokens_details")
+            reasoning_tokens: int | None = None
+            if isinstance(details_raw, dict) and details_raw.get("reasoning_tokens") is not None:
+                try:
+                    reasoning_tokens = int(details_raw["reasoning_tokens"])
+                except (TypeError, ValueError):
+                    reasoning_tokens = None
+
             actual_cost = self.config.price.cost(usage.prompt_tokens, usage.completion_tokens)
             if reservation_id is not None:
                 charge = actual_cost if usage.source == "api" else reserved_yuan
@@ -966,6 +1004,8 @@ class LLMGate:
                 elapsed_ms=elapsed_ms,
                 call_id=call_id,
                 status="ok" if usage.source == "api" else "ok_estimated_usage",
+                finish_reason=finish_reason,
+                reasoning_tokens=reasoning_tokens,
             )
             self.logger.write({
                 "ts": datetime.now().isoformat(timespec="seconds"),
@@ -975,7 +1015,10 @@ class LLMGate:
                 "provider": self.config.provider,
                 "model": self.config.model,
                 "http_status": status_code,
+                "finish_reason": finish_reason,
+                "reasoning_tokens": reasoning_tokens,
                 "elapsed_ms": elapsed_ms,
+                "request_config_sha256": self.config.request_fingerprint(),
                 "request_sha256": hashlib.sha256(body).hexdigest(),
                 "response_sha256": hashlib.sha256(raw_body).hexdigest(),
                 "prompt_chars": len(system_prompt) + len(text),
@@ -1001,7 +1044,10 @@ class LLMGate:
                 "provider": self.config.provider,
                 "model": self.config.model,
                 "http_status": status_code,
+                "finish_reason": None,
+                "reasoning_tokens": None,
                 "elapsed_ms": elapsed_ms,
+                "request_config_sha256": self.config.request_fingerprint(),
                 "request_sha256": hashlib.sha256(body).hexdigest(),
                 "response_sha256": hashlib.sha256(raw_body).hexdigest() if raw_body else None,
                 "prompt_chars": len(system_prompt) + len(text),

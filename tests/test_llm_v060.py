@@ -28,10 +28,19 @@ from arrayboard.llm_eval import (
     OUTCOME_NETWORK_ERROR,
     run_experiment,
 )
+from arrayboard.source_guard import preflight
 
 
 ROOT = Path(__file__).resolve().parents[1]
 MOCK_CONFIG = ROOT / "experiments" / "llm_v060" / "llm_mock_v060.yaml"
+
+
+def _network_cases() -> int:
+    """经过确定性 preflight、真正会发请求的案例数。"""
+    import yaml
+
+    cases = yaml.safe_load(CASES_PATH.read_text(encoding="utf-8"))["cases"]
+    return sum(1 for case in cases if not preflight(case["text"]))
 
 
 class FakeTransport:
@@ -86,7 +95,9 @@ def test_mock_experiment_is_offline_and_reports_gap(tmp_path):
     a = result["groups"]["A_rules"]["metrics"]
     b = result["groups"]["B_llm"]["metrics"]
     assert a["field_accuracy"] < b["field_accuracy"]
-    assert a["false_select"] == 2
+    # V0.6.1 起规则解析也先过确定性 preflight：C07 矛盾阵列、C09 不支持架构
+    # 不再被规则硬选一个数字，因此 A 的错误放行应为 0。
+    assert a["false_select"] == 0
     assert b["false_select"] == 0
     assert b["plan_completion_rate"] == 1.0
     assert (tmp_path / "result.json").is_file()
@@ -320,7 +331,8 @@ def test_real_mode_marks_real_calls_and_summary(tmp_path, monkeypatch):
     assert result["meta"]["mode"] == "real"
     assert result["meta"]["b_mode"] == "real"
     assert result["meta"]["b_is_mock"] is False
-    assert result["meta"]["real_calls"] == len(cases)
+    assert result["meta"]["real_calls"] == _network_cases()
+    assert result["meta"]["real_calls"] < len(cases)
     assert result["meta"]["mock_is_oracle"] is False
     assert result["groups"]["B_llm"]["mode"] == "real"
     assert result["groups"]["B_llm"]["metrics"]["total_cost_yuan"] > 0
@@ -539,10 +551,12 @@ def test_network_failure_is_not_counted_as_semantic_block(tmp_path):
         transport=BrokenTransport(),
     )
     b = result["groups"]["B_llm"]["metrics"]
-    assert b["network_errors"] == b["cases"]
-    assert b["blocking_accuracy"] == 0.0
-    assert b["error_cases"] == b["cases"]
-    assert b["outcomes"].get(OUTCOME_NETWORK_ERROR) == b["cases"]
+    expected_calls = _network_cases()
+    assert b["network_errors"] == expected_calls
+    assert b["error_cases"] == expected_calls
+    assert b["outcomes"].get(OUTCOME_NETWORK_ERROR) == expected_calls
+    assert b["outcomes"].get("semantic_block") == b["cases"] - expected_calls
+    assert b["blocking_accuracy"] < 1.0
 
 
 def test_model_parse_error_is_not_counted_as_semantic_block(tmp_path):
@@ -561,10 +575,12 @@ def test_model_parse_error_is_not_counted_as_semantic_block(tmp_path):
         transport=BadJSONTransport(),
     )
     b = result["groups"]["B_llm"]["metrics"]
-    assert b["model_errors"] == b["cases"]
-    assert b["blocking_accuracy"] == 0.0
-    assert b["error_cases"] == b["cases"]
-    assert b["outcomes"].get("model_error") == b["cases"]
+    expected_calls = _network_cases()
+    assert b["model_errors"] == expected_calls
+    assert b["error_cases"] == expected_calls
+    assert b["outcomes"].get("model_error") == expected_calls
+    assert b["outcomes"].get("semantic_block") == b["cases"] - expected_calls
+    assert b["blocking_accuracy"] < 1.0
 
 
 def test_budget_exhaustion_is_not_counted_as_semantic_block(tmp_path):
@@ -580,7 +596,9 @@ def test_budget_exhaustion_is_not_counted_as_semantic_block(tmp_path):
         mode="mock",
     )
     b = result["groups"]["B_llm"]["metrics"]
-    assert b["budget_errors"] == b["cases"]
-    assert b["blocking_accuracy"] == 0.0
-    assert b["error_cases"] == b["cases"]
-    assert b["outcomes"].get(OUTCOME_BUDGET_ERROR) == b["cases"]
+    expected_calls = _network_cases()
+    assert b["budget_errors"] == expected_calls
+    assert b["error_cases"] == expected_calls
+    assert b["outcomes"].get(OUTCOME_BUDGET_ERROR) == expected_calls
+    assert b["outcomes"].get("semantic_block") == b["cases"] - expected_calls
+    assert b["blocking_accuracy"] < 1.0

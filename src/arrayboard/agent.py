@@ -24,6 +24,7 @@ from .domain.pipeline import PlanConsistency, build_plan_from_decision
 from .domain.requirements import Requirement, requirement_from_mapping
 from .llm import LLMConfigError, LLMGate, LLMPaidCallNotAuthorized
 from .planner import DesignPlan
+from .source_guard import SourceGuardError, preflight, sanitize_model_mapping
 from .spec import DesignSpec, SpecError, load_spec
 
 SYSTEM_PROMPT = """你是柔性触觉阵列读出板的设计规格解析器。
@@ -280,6 +281,9 @@ def _gated_llm_json(
             "usage": result.usage.to_dict(),
             "cost_yuan": result.cost_yuan,
             "elapsed_ms": result.elapsed_ms,
+            "finish_reason": result.finish_reason,
+            "reasoning_tokens": result.reasoning_tokens,
+            "request_config_sha256": llm_gate.config.request_fingerprint(),
             "mock": llm_gate.config.provider == "mock",
         })
     return result.data
@@ -305,6 +309,9 @@ def spec_from_text(
     use_llm: bool = False,
     llm_gate: LLMGate | None = None,
 ) -> DesignSpec:
+    preflight_reasons = preflight(text)
+    if preflight_reasons:
+        raise DomainError("；".join(preflight_reasons))
     data = (
         _gated_llm_json(text, SYSTEM_PROMPT, llm_gate=llm_gate, case_id="parse")
         if use_llm
@@ -327,6 +334,15 @@ def requirement_from_text(
     llm_gate: LLMGate | None = None,
     llm_sink: dict[str, Any] | None = None,
 ) -> Requirement:
+    """返回 requirement/status/... 的唯一 Python 入口；LLM 路径同样受来源校验。"""
+    preflight_reasons = [
+        reason for reason in preflight(text)
+        # 不支持的宿主由 requirement_from_mapping/DecisionEngine 统一给出
+        # unsupported_host 反馈；这里只让来源矛盾/不支持架构在入口失败关闭。
+        if not reason.startswith("不支持的宿主") and not reason.startswith("宿主表述矛盾")
+    ]
+    if preflight_reasons:
+        raise DomainError("；".join(preflight_reasons))
     data = (
         _gated_llm_json(
             text, SYSTEM_PROMPT_REQUIREMENT,
@@ -337,6 +353,13 @@ def requirement_from_text(
         if use_llm
         else parse_requirement_rules(text)
     )
+    if use_llm:
+        if isinstance(data, dict) and "error" in data:
+            raise DomainError(str(data["error"]))
+        try:
+            data, _audit = sanitize_model_mapping(data, text)
+        except SourceGuardError as exc:
+            raise DomainError(str(exc)) from exc
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(

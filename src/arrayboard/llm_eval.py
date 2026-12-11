@@ -13,7 +13,7 @@ import json
 import sys
 import time
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -40,6 +40,7 @@ from .llm import (
     Transport,
 )
 from .spec import SpecError
+from .source_guard import SourceGuardError, preflight, sanitize_model_mapping
 
 
 BASE_COMMIT = "28f9d6b"
@@ -110,6 +111,8 @@ class GroupRun:
     cost_yuan: float
     field_matches: list[dict[str, Any]]
     fabricated_fields: list[str]
+    source_audit: dict[str, Any] = field(default_factory=dict)
+    finish_reason: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -131,6 +134,8 @@ class GroupRun:
             "cost_yuan": self.cost_yuan,
             "field_matches": self.field_matches,
             "fabricated_fields": list(self.fabricated_fields),
+            "source_audit": dict(self.source_audit),
+            "finish_reason": self.finish_reason,
         }
 
 
@@ -253,14 +258,38 @@ def _field_compare(
     return matches, forbidden
 
 
+def _merge_fabricated(base: list[str], audit: dict[str, Any]) -> list[str]:
+    """把来源审计发现的所有“无原文支撑字段”并入 fabricated 列表。"""
+    merged = list(base)
+    for item in audit.get("removed_fields", []) + audit.get("mismatched_fields", []):
+        path = item.get("path") if isinstance(item, dict) else None
+        if path and path not in merged:
+            merged.append(str(path))
+    return merged
+
+
 def _run_rules(case: dict[str, Any], config_dir: Path) -> GroupRun:
     started = time.perf_counter()
     error: str | None = None
     error_code: str | None = None
     raw: dict[str, Any] | None = None
     fallback = OUTCOME_PARSE_ERROR
+    audit: dict[str, Any] = {
+        "checked": True,
+        "removed_fields": [],
+        "mismatched_fields": [],
+        "grounded_fields": [],
+        "preflight_reasons": [],
+    }
     try:
-        raw = parse_requirement_rules(case["text"])
+        preflight_reasons = preflight(case["text"])
+        audit["preflight_reasons"] = list(preflight_reasons)
+        if preflight_reasons:
+            raw = {"error": "；".join(preflight_reasons)}
+            error = raw["error"]
+            error_code = "SOURCE_PREFLIGHT"
+        else:
+            raw = parse_requirement_rules(case["text"])
     except SpecError as exc:
         error = str(exc)
         error_code = "RULES_PARSE"
@@ -280,6 +309,7 @@ def _run_rules(case: dict[str, Any], config_dir: Path) -> GroupRun:
     field_matches, fabricated = _field_compare(
         raw, case["expected"]["fields"], case["expected"].get("forbidden_fields")
     )
+    fabricated = _merge_fabricated(fabricated, audit)
     return GroupRun(
         group="A_rules",
         case_id=case["id"],
@@ -299,6 +329,7 @@ def _run_rules(case: dict[str, Any], config_dir: Path) -> GroupRun:
         cost_yuan=0.0,
         field_matches=field_matches,
         fabricated_fields=fabricated,
+        source_audit=audit,
     )
 
 
@@ -310,15 +341,44 @@ def _run_llm(case: dict[str, Any], gate: LLMGate, config_dir: Path) -> GroupRun:
     fallback = OUTCOME_PARSE_ERROR
     usage: dict[str, Any] = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "source": "none"}
     cost = 0.0
+    finish_reason: str | None = None
+    audit: dict[str, Any] = {
+        "checked": True,
+        "removed_fields": [],
+        "mismatched_fields": [],
+        "grounded_fields": [],
+        "preflight_reasons": [],
+    }
     try:
-        result = gate.parse_requirement(
-            case["text"],
-            SYSTEM_PROMPT_REQUIREMENT + EXPERIMENT_PROMPT_SUFFIX,
-            case_id=case["id"],
-        )
-        raw = result.data
-        usage = result.usage.to_dict()
-        cost = result.cost_yuan
+        preflight_reasons = preflight(case["text"])
+        audit["preflight_reasons"] = list(preflight_reasons)
+        if preflight_reasons:
+            raw = {"error": "；".join(preflight_reasons)}
+            error = raw["error"]
+            error_code = "SOURCE_PREFLIGHT"
+            audit["error"] = error
+        else:
+            result = gate.parse_requirement(
+                case["text"],
+                SYSTEM_PROMPT_REQUIREMENT + EXPERIMENT_PROMPT_SUFFIX,
+                case_id=case["id"],
+            )
+            raw = result.data
+            usage = result.usage.to_dict()
+            usage["finish_reason"] = result.finish_reason
+            usage["reasoning_tokens"] = result.reasoning_tokens
+            cost = result.cost_yuan
+            finish_reason = result.finish_reason
+            if "error" in raw:
+                audit["error"] = str(raw["error"])
+            else:
+                try:
+                    raw, audit = sanitize_model_mapping(raw, case["text"])
+                except SourceGuardError as exc:
+                    raw = {"error": str(exc)}
+                    audit = dict(exc.audit)
+                    error = str(exc)
+                    error_code = "SOURCE_GUARD"
     except LLMBudgetError as exc:
         fallback = OUTCOME_BUDGET_ERROR
         error = f"{exc.code}: {exc}"
@@ -356,6 +416,7 @@ def _run_llm(case: dict[str, Any], gate: LLMGate, config_dir: Path) -> GroupRun:
     field_matches, fabricated = _field_compare(
         raw, case["expected"]["fields"], case["expected"].get("forbidden_fields")
     )
+    fabricated = _merge_fabricated(fabricated, audit)
     return GroupRun(
         group="B_llm",
         case_id=case["id"],
@@ -375,30 +436,82 @@ def _run_llm(case: dict[str, Any], gate: LLMGate, config_dir: Path) -> GroupRun:
         cost_yuan=cost,
         field_matches=field_matches,
         fabricated_fields=fabricated,
+        source_audit=audit,
+        finish_reason=finish_reason,
     )
 
 
 def _summarize(rows: list[GroupRun], cases: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    field_total = sum(len(row.field_matches) for row in rows)
-    field_ok = sum(1 for row in rows for m in row.field_matches if m["ok"])
-    blocked_required = [row for row in rows if cases[row.case_id]["expected"]["decision_status"] != "selected"]
-    selected_required = [row for row in rows if cases[row.case_id]["expected"]["decision_status"] == "selected"]
-    semantic_correct = sum(1 for row in blocked_required if row.outcome == OUTCOME_SEMANTIC_BLOCK)
-    false_select = sum(1 for row in blocked_required if row.outcome == OUTCOME_SELECTED)
-    false_block = sum(1 for row in selected_required if row.outcome != OUTCOME_SELECTED)
-    plan_ok = sum(1 for row in selected_required if row.outcome == OUTCOME_SELECTED and row.plan_ok)
-    topology_ok = sum(
-        1 for row in selected_required
-        if row.outcome == OUTCOME_SELECTED
-        and row.selected_topology == cases[row.case_id]["expected"].get("selected_topology")
+    """固定分母评分。
+
+    参数抽取只在“预期可行（decision_status=selected）”的案例上计算，分母由
+    冻结案例本身决定，不随模型提前失败/少跑案例而缩小。语义阻断和规划完成
+    分别统计，避免把“没跑到/解析失败”算成正确识别需求。
+    """
+    rows_by_id = {row.case_id: row for row in rows}
+    selected_required = [
+        cid for cid, case in cases.items()
+        if case["expected"]["decision_status"] == "selected"
+    ]
+    blocked_required = [
+        cid for cid, case in cases.items()
+        if case["expected"]["decision_status"] != "selected"
+    ]
+
+    feasible_field_total = sum(len(cases[cid]["expected"]["fields"]) for cid in selected_required)
+    feasible_field_ok = 0
+    for cid in selected_required:
+        row = rows_by_id.get(cid)
+        if row is not None:
+            feasible_field_ok += sum(1 for match in row.field_matches if match["ok"])
+
+    observed_field_total = sum(len(row.field_matches) for row in rows)
+    observed_field_ok = sum(1 for row in rows for match in row.field_matches if match["ok"])
+
+    semantic_correct = sum(
+        1 for cid in blocked_required
+        if rows_by_id.get(cid) is not None
+        and rows_by_id[cid].outcome == OUTCOME_SEMANTIC_BLOCK
     )
+    false_select = sum(
+        1 for cid in blocked_required
+        if rows_by_id.get(cid) is not None
+        and rows_by_id[cid].outcome == OUTCOME_SELECTED
+    )
+    false_block = sum(
+        1 for cid in selected_required
+        if rows_by_id.get(cid) is None
+        or rows_by_id[cid].outcome != OUTCOME_SELECTED
+    )
+    plan_ok = sum(
+        1 for cid in selected_required
+        if rows_by_id.get(cid) is not None
+        and rows_by_id[cid].outcome == OUTCOME_SELECTED
+        and rows_by_id[cid].plan_ok
+    )
+    topology_ok = sum(
+        1 for cid in selected_required
+        if rows_by_id.get(cid) is not None
+        and rows_by_id[cid].outcome == OUTCOME_SELECTED
+        and rows_by_id[cid].selected_topology == cases[cid]["expected"].get("selected_topology")
+    )
+
     outcomes = Counter(row.outcome for row in rows)
     errors = {key: value for key, value in outcomes.items() if key in ERROR_OUTCOMES}
+    fabricated_cases = sum(1 for row in rows if row.fabricated_fields)
     return {
         "cases": len(rows),
-        "field_total": field_total,
-        "field_ok": field_ok,
-        "field_accuracy": round(field_ok / field_total, 4) if field_total else 0.0,
+        "planned_cases": len(cases),
+        "missing_cases": len(cases) - len(rows),
+        "field_total": feasible_field_total,
+        "field_ok": feasible_field_ok,
+        "field_accuracy": round(feasible_field_ok / feasible_field_total, 4) if feasible_field_total else 0.0,
+        "field_accuracy_denominator": "expected.decision_status=selected 的全部冻结字段",
+        "field_total_observed": observed_field_total,
+        "field_ok_observed": observed_field_ok,
+        "field_accuracy_observed": (
+            round(observed_field_ok / observed_field_total, 4) if observed_field_total else 0.0
+        ),
         "blocking_cases": len(blocked_required),
         "blocked_correct": semantic_correct,
         "blocking_accuracy": round(semantic_correct / len(blocked_required), 4) if blocked_required else None,
@@ -407,10 +520,13 @@ def _summarize(rows: list[GroupRun], cases: dict[str, dict[str, Any]]) -> dict[s
         "selected_expected": len(selected_required),
         "selected_actual": outcomes.get(OUTCOME_SELECTED, 0),
         "false_block": false_block,
+        "false_block_rate": round(false_block / len(selected_required), 4) if selected_required else None,
         "plan_ok": plan_ok,
         "plan_completion_rate": round(plan_ok / len(selected_required), 4) if selected_required else None,
         "topology_ok": topology_ok,
+        "topology_rate": round(topology_ok / len(selected_required), 4) if selected_required else None,
         "fabricated_fields": sum(len(row.fabricated_fields) for row in rows),
+        "fabricated_cases": fabricated_cases,
         "avg_latency_ms": round(sum(row.latency_ms for row in rows) / len(rows), 3) if rows else 0.0,
         "total_cost_yuan": round(sum(row.cost_yuan for row in rows), 9),
         "total_tokens": sum(int(row.usage.get("total_tokens") or 0) for row in rows),
@@ -420,6 +536,26 @@ def _summarize(rows: list[GroupRun], cases: dict[str, dict[str, Any]]) -> dict[s
         "model_errors": outcomes.get(OUTCOME_MODEL_ERROR, 0),
         "network_errors": outcomes.get(OUTCOME_NETWORK_ERROR, 0),
         "budget_errors": outcomes.get(OUTCOME_BUDGET_ERROR, 0),
+        "extraction": {
+            "feasible_cases": len(selected_required),
+            "field_total": feasible_field_total,
+            "field_ok": feasible_field_ok,
+            "field_accuracy": round(feasible_field_ok / feasible_field_total, 4) if feasible_field_total else 0.0,
+            "fabricated_fields": sum(len(row.fabricated_fields) for row in rows),
+        },
+        "blocking": {
+            "blocked_cases": len(blocked_required),
+            "blocked_correct": semantic_correct,
+            "blocking_accuracy": round(semantic_correct / len(blocked_required), 4) if blocked_required else None,
+            "false_select": false_select,
+        },
+        "planning": {
+            "selected_expected": len(selected_required),
+            "selected_actual": outcomes.get(OUTCOME_SELECTED, 0),
+            "plan_ok": plan_ok,
+            "plan_completion_rate": round(plan_ok / len(selected_required), 4) if selected_required else None,
+            "false_block": false_block,
+        },
     }
 
 
@@ -445,9 +581,12 @@ def _write_summary_markdown(path: Path, result: dict[str, Any]) -> None:
     a = result["groups"]["A_rules"]["metrics"]
     b = result["groups"]["B_llm"]["metrics"]
     for key, label, fmt in (
-        ("field_accuracy", "字段提取正确率", "{:.4f}"),
+        ("field_accuracy", "字段准确率（可行案例固定分母）", "{:.4f}"),
+        ("field_accuracy_observed", "字段准确率（实际已跑案例，仅对照）", "{:.4f}"),
         ("blocking_accuracy", "语义阻断正确率（不含调用失败）", "{:.4f}"),
         ("false_select", "错误放行数", "{}"),
+        ("false_block", "可行案例失败关闭数", "{}"),
+        ("fabricated_fields", "无原文支撑字段数", "{}"),
         ("error_cases", "调用/解析失败数（不计正确）", "{}"),
         ("plan_completion_rate", "DesignPlan 完成率", "{:.4f}"),
         ("avg_latency_ms", "平均耗时 ms", "{:.3f}"),
@@ -616,11 +755,18 @@ def run_experiment(
             real_calls = sum(1 for line in call_log.read_text(encoding="utf-8").splitlines() if line.strip())
         comparison = {
             "field_accuracy_delta": round(b_metrics["field_accuracy"] - a_metrics["field_accuracy"], 4),
+            "field_accuracy_observed_delta": round(
+                b_metrics["field_accuracy_observed"] - a_metrics["field_accuracy_observed"], 4
+            ),
             "blocking_accuracy_delta": (
                 None if a_metrics["blocking_accuracy"] is None or b_metrics["blocking_accuracy"] is None
                 else round(b_metrics["blocking_accuracy"] - a_metrics["blocking_accuracy"], 4)
             ),
             "false_select_delta": b_metrics["false_select"] - a_metrics["false_select"],
+            "false_block_delta": b_metrics["false_block"] - a_metrics["false_block"],
+            "fabricated_fields_delta": (
+                b_metrics["fabricated_fields"] - a_metrics["fabricated_fields"]
+            ),
             "error_cases_delta": b_metrics["error_cases"] - a_metrics["error_cases"],
             "plan_completion_delta": (
                 None if a_metrics["plan_completion_rate"] is None or b_metrics["plan_completion_rate"] is None
@@ -650,6 +796,11 @@ def run_experiment(
                 "mock_is_oracle": mode == "mock",
                 "cases_path": str(cases_path),
                 "cases_sha256": _sha256_bytes(raw_bytes),
+                "source_guard": "V0.6.1-text-provenance",
+                "request_config_sha256": config.request_fingerprint(),
+                "finish_reasons": dict(sorted(
+                    Counter(row.finish_reason or "absent" for row in b_rows).items()
+                )),
                 "system_prompt_sha256": _sha256_text(SYSTEM_PROMPT_REQUIREMENT),
                 "eval_prompt_sha256": _sha256_text(SYSTEM_PROMPT_REQUIREMENT + EXPERIMENT_PROMPT_SUFFIX),
                 "caveat": (

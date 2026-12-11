@@ -63,6 +63,13 @@ python -m arrayboard.llm_eval `
 
 **本轮结果摘要：** 11/11 `HTTP 200`、`usage.source=api`，7,077 Token，0.021642 元；B 字段 0.8889、语义阻断 1.0、错误放行 0；但存在 C01/C11 补造未要求字段，第二轮需先修复。
 
+## V0.6.1 离线整改（2026-12-11）
+
+- 新增 `docs/v061_source_guard.md`：模型字段必须能在用户原文找到来源，找不到即剔除并记入 `source_audit`；原文明确口径被模型写错/漏掉时整例失败关闭。
+- `result.json` / `cases.jsonl` 每例新增 `source_audit`；指标新增固定分母 `field_accuracy`、`field_accuracy_observed`、`fabricated_fields`、`false_block` 等。
+- `llm/calls.jsonl` 新增 `finish_reason`、`reasoning_tokens`、`request_config_sha256`；`llm/llm_request_config.json` 冻结实际请求配置（不含密钥值）。
+- 本轮只做离线整改与反例测试，**未调用付费模型**；真实实验需用户另行授权。
+
 ## 口径
 
 - A 组：确定性规则解析，不调用模型。
