@@ -163,7 +163,8 @@ def test_llm_call_log_records_finish_reason_and_request_config(tmp_path):
     assert record["request_config_sha256"]
     snapshot = json.loads((tmp_path / "llm_request_config.json").read_text(encoding="utf-8"))
     assert snapshot["request_config_sha256"] == record["request_config_sha256"]
-    assert "api_key" not in json.dumps(snapshot).lower() or "api_key_present" in snapshot["config"]
+    assert snapshot["config"]["api_key_present"] is False
+    assert "sk-" not in json.dumps(snapshot)
 
 
 def test_fixed_denominator_does_not_shrink_when_run_stops_early(tmp_path, monkeypatch):
