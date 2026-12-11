@@ -15,10 +15,15 @@ def test_e02_gate_is_no_go_without_user_budget_approval():
     assert result["key_isolation"]["inside_project"] is False
     assert result["technical_ready"] is True
     assert result["decision"] == "NO_GO"
-    assert result["blocking_reasons"] == ["budget_not_approved"]
+    assert "budget_not_approved" in result["blocking_reasons"]
 
 
-def test_e02_gate_can_only_go_with_explicit_budget_flag():
+def test_e02_gate_does_not_fake_go_without_credentials():
     result = audit(budget_approved=True)
-    assert result["decision"] == "GO"
     assert result["technical_ready"] is True
+    # 密钥环境属于运行凭据，不是技术门禁；没有凭据时不得伪造 GO。
+    if result["credential_ready"]:
+        assert result["decision"] == "GO"
+    else:
+        assert result["decision"] == "NO_GO"
+        assert "credential_not_ready" in result["blocking_reasons"]

@@ -13,13 +13,20 @@ from arrayboard.llm import (
     LLMBudgetError,
     LLMConfig,
     LLMConfigError,
+    LLMConnectionError,
     LLMGate,
     LLMPaidCallNotAuthorized,
     LLMProtocolError,
     ScriptedTransport,
     redact,
 )
-from arrayboard.llm_eval import CASES_PATH, EXPERIMENT_PROMPT_SUFFIX, run_experiment
+from arrayboard.llm_eval import (
+    CASES_PATH,
+    EXPERIMENT_PROMPT_SUFFIX,
+    OUTCOME_BUDGET_ERROR,
+    OUTCOME_NETWORK_ERROR,
+    run_experiment,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -76,7 +83,7 @@ def test_mock_experiment_is_offline_and_reports_gap(tmp_path):
     assert result["meta"]["real_calls"] == 0
     assert result["meta"]["mock_is_oracle"] is True
     a = result["groups"]["A_rules"]["metrics"]
-    b = result["groups"]["B_llm_mock"]["metrics"]
+    b = result["groups"]["B_llm"]["metrics"]
     assert a["field_accuracy"] < b["field_accuracy"]
     assert a["false_select"] == 2
     assert b["false_select"] == 0
@@ -160,6 +167,7 @@ def test_budget_ledger_persists_and_detects_mismatch(tmp_path):
     rid = ledger.reserve(0.2, {"case": "x"})
     ledger.commit(rid, 0.1, "test")
     assert ledger.snapshot()["spent_yuan"] == 0.1
+    ledger.close()
     with pytest.raises(LLMBudgetError):
         BudgetLedger(path, 2.0)
 
@@ -188,3 +196,179 @@ def test_cases_are_frozen_and_prompt_covers_boundary():
 def test_nonzero_retries_are_rejected_to_avoid_double_billing():
     with pytest.raises(LLMConfigError):
         _config(max_retries=1)
+
+
+def test_extra_body_cannot_override_controlled_request_fields():
+    for key in ("model", "max_tokens", "messages", "stream", "temperature", "response_format"):
+        with pytest.raises(LLMConfigError):
+            _config(extra_body={key: "tampered"})
+
+
+def test_extra_body_mutation_is_rejected_at_gate_boundary(tmp_path):
+    config = _config()
+    config.extra_body["max_tokens"] = 1
+    with pytest.raises(LLMConfigError):
+        LLMGate(config, tmp_path)
+
+
+def test_boolean_and_numeric_config_are_strict():
+    bad = [
+        {"allow_paid": "false"},
+        {"allow_paid": 1},
+        {"max_retries": True},
+        {"timeout_s": "5"},
+        {"budget_yuan": float("nan")},
+        {"budget_yuan": float("inf")},
+        {"temperature": float("nan")},
+        {"max_output_tokens": 1.5},
+        {"model": 123},
+        {"base_url": None},
+        {"api_key_env": ""},
+        {"price": {"input_per_million_cny": "2", "output_per_million_cny": 8}},
+    ]
+    for override in bad:
+        with pytest.raises(LLMConfigError):
+            _config(**override)
+
+
+def test_real_provider_rejects_zero_price_and_zero_budget():
+    with pytest.raises(LLMConfigError):
+        _config(budget_yuan=0)
+    with pytest.raises(LLMConfigError):
+        _config(price={"input_per_million_cny": 0, "output_per_million_cny": 0})
+
+
+def test_budget_ledger_rejects_single_instance_concurrency(tmp_path):
+    path = tmp_path / "ledger.json"
+    first = BudgetLedger(path, 1.0)
+    with pytest.raises(LLMBudgetError):
+        BudgetLedger(path, 1.0)
+    first.close()
+    second = BudgetLedger(path, 1.0)
+    second.close()
+
+
+def test_budget_ledger_rejects_cross_process_concurrency(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    path = tmp_path / "ledger.json"
+    first = BudgetLedger(path, 1.0)
+    script = (
+        "from arrayboard.llm import BudgetLedger\n"
+        f"BudgetLedger({str(path)!r}, 1.0)\n"
+    )
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1] / "src")
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    first.close()
+    assert proc.returncode != 0
+    assert "预算账本" in (proc.stdout + proc.stderr) or "独占锁" in (proc.stdout + proc.stderr)
+
+
+def test_missing_key_blocks_real_call_before_transport(tmp_path, monkeypatch):
+    monkeypatch.delenv("V060_TEST_KEY", raising=False)
+    transport = FakeTransport(payload=_response('{"ok": true}'))
+    gate = LLMGate(_config(allow_paid=True, budget_yuan=1.0), tmp_path, transport=transport)
+    assert gate.preflight()["ok"] is False
+    with pytest.raises(LLMConfigError):
+        gate.complete("test", "system")
+    assert transport.calls == []
+    gate.close()
+
+
+def test_real_mode_marks_real_calls_and_summary(tmp_path, monkeypatch):
+    import yaml
+
+    monkeypatch.setenv("V060_TEST_KEY", "not-a-real-key")
+    cases = yaml.safe_load(CASES_PATH.read_text(encoding="utf-8"))["cases"]
+    responses = {case["id"]: case["mock_response"] for case in cases}
+    transport = ScriptedTransport(responses, usage={"prompt_tokens": 10, "completion_tokens": 5})
+    result = run_experiment(
+        CASES_PATH,
+        tmp_path,
+        config=_config(allow_paid=True, budget_yuan=1.0),
+        mode="real",
+        paid_authorized=True,
+        transport=transport,
+    )
+    assert result["meta"]["mode"] == "real"
+    assert result["meta"]["b_mode"] == "real"
+    assert result["meta"]["b_is_mock"] is False
+    assert result["meta"]["real_calls"] == len(cases)
+    assert result["meta"]["mock_is_oracle"] is False
+    assert result["groups"]["B_llm"]["mode"] == "real"
+    assert result["groups"]["B_llm"]["metrics"]["total_cost_yuan"] > 0
+    summary = (tmp_path / "summary.md").read_text(encoding="utf-8")
+    assert "真实调用" in summary and "Mock" not in summary.splitlines()[0]
+    assert "真实付费实验" in summary
+
+
+def test_network_failure_is_not_counted_as_semantic_block(tmp_path):
+    class BrokenTransport(ScriptedTransport):
+        def __init__(self):
+            super().__init__({})
+
+        def post(self, url, headers, body, timeout, *, case_id=None):
+            raise LLMConnectionError("offline")
+
+    result = run_experiment(
+        CASES_PATH,
+        tmp_path,
+        config=LLMConfig.from_mapping({"provider": "mock", "model": "m"}),
+        mode="mock",
+        transport=BrokenTransport(),
+    )
+    b = result["groups"]["B_llm"]["metrics"]
+    assert b["network_errors"] == b["cases"]
+    assert b["blocking_accuracy"] == 0.0
+    assert b["error_cases"] == b["cases"]
+    assert b["outcomes"].get(OUTCOME_NETWORK_ERROR) == b["cases"]
+
+
+def test_model_parse_error_is_not_counted_as_semantic_block(tmp_path):
+    class BadJSONTransport(ScriptedTransport):
+        def __init__(self):
+            super().__init__({})
+
+        def post(self, url, headers, body, timeout, *, case_id=None):
+            return 200, b"{not-json"
+
+    result = run_experiment(
+        CASES_PATH,
+        tmp_path,
+        config=LLMConfig.from_mapping({"provider": "mock", "model": "m"}),
+        mode="mock",
+        transport=BadJSONTransport(),
+    )
+    b = result["groups"]["B_llm"]["metrics"]
+    assert b["model_errors"] == b["cases"]
+    assert b["blocking_accuracy"] == 0.0
+    assert b["error_cases"] == b["cases"]
+    assert b["outcomes"].get("model_error") == b["cases"]
+
+
+def test_budget_exhaustion_is_not_counted_as_semantic_block(tmp_path):
+    result = run_experiment(
+        CASES_PATH,
+        tmp_path,
+        config=LLMConfig.from_mapping({
+            "provider": "mock",
+            "model": "m",
+            "budget_yuan": 0.000001,
+            "price": {"input_per_million_cny": 1000000, "output_per_million_cny": 1000000},
+        }),
+        mode="mock",
+    )
+    b = result["groups"]["B_llm"]["metrics"]
+    assert b["budget_errors"] == b["cases"]
+    assert b["blocking_accuracy"] == 0.0
+    assert b["error_cases"] == b["cases"]
+    assert b["outcomes"].get(OUTCOME_BUDGET_ERROR) == b["cases"]

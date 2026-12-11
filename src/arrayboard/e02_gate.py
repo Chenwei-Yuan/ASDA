@@ -77,14 +77,21 @@ def audit(budget_approved: bool = False) -> dict[str, Any]:
         checks[key] for key in (
             "config_exists", "report_exists", "task_book_exists", "task_book_size_ok",
             "task_book_hash_ok", "trials_dir_exists", "trials_e02_absent",
-            "key_file_exists", "key_outside_project", "dashscope_env_present",
             "regression_files_present", "regression_reported_pass",
         )
     )
-    go = technical_ready and checks["budget_approved"]
+    # 密钥环境是运行凭据，不是技术门禁：单元测试不得因本机缺少 DASHSCOPE_API_KEY 而失败。
+    credential_ready = checks["key_file_exists"] and checks["key_outside_project"]
+    credential_ready = credential_ready or checks["dashscope_env_present"]
+    go = technical_ready and credential_ready and checks["budget_approved"]
     reasons = []
     if not technical_ready:
-        reasons.extend(key for key, value in checks.items() if not value and key != "budget_approved")
+        reasons.extend(
+            key for key, value in checks.items()
+            if not value and key not in {"budget_approved", "dashscope_env_present", "key_file_exists", "key_outside_project"}
+        )
+    if not credential_ready:
+        reasons.append("credential_not_ready")
     if not checks["budget_approved"]:
         reasons.append("budget_not_approved")
     return {
@@ -92,6 +99,7 @@ def audit(budget_approved: bool = False) -> dict[str, Any]:
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "decision": "GO" if go else "NO_GO",
         "technical_ready": technical_ready,
+        "credential_ready": credential_ready,
         "paid_calls": 0,
         "e02_started": False,
         "budget_limit_yuan": 10.0,
@@ -125,9 +133,13 @@ def audit(budget_approved: bool = False) -> dict[str, Any]:
         "checks": checks,
         "blocking_reasons": reasons,
         "note": (
-            "技术门禁只读复核通过；预算与试次窗口未获用户批准，因此整体 NO_GO。"
-            if technical_ready else
             "技术门禁存在未通过项；不得启动 E02。"
+            if not technical_ready else
+            "技术门禁只读复核通过；密钥凭据未就绪，整体 NO_GO。"
+            if not credential_ready else
+            "技术门禁与密钥凭据均就绪；预算/试次窗口未获用户批准，整体 NO_GO。"
+            if not checks["budget_approved"] else
+            "技术门禁、密钥凭据与预算均就绪；可进入 E02，但仍需用户启动指令。"
         ),
     }
 

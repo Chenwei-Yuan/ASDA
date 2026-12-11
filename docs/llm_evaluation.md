@@ -177,3 +177,34 @@ python -m arrayboard.e02_gate --out build\v060\llm_eval\e02_gate.json
 - 真实付费实验必须另行授权，且必须使用同一份冻结案例与 prompt 哈希。
 - ASDA 受限拓扑实验与 3D-ViTac E01/E02 必须分别统计；不得把 E01 分数、账本、归因报告当作 ASDA LLM 实验或 E02 结论。
 - 本轮没有真实 EDA、没有 16×16 工程、没有原理图审查、没有制造导出；这些属于并行的 Codex A 或后续集成。
+
+## 8. 付费门禁整改（2026-12-11，ChatGPT 审核后）
+
+本节是 `34733be` 之后的定向整改口径；前文 5.3 与第 6 节保留原提交记录，不覆盖历史结果。
+
+### 8.1 已修复
+
+- `LLMConfig.from_mapping()` 改为严格类型：布尔只接受真正的 `bool`，数值拒绝字符串、布尔、NaN、Infinity；真实 provider 必须正预算且至少一项单价为正。
+- `extra_body` 禁止覆盖 `model`、`max_tokens`、`max_completion_tokens`、`messages`、`stream`、`temperature`、`response_format`、`n`、`stop`、`tools`、`tool_choice`；配置层和请求体层双重拒绝。
+- `BudgetLedger` 增加 `O_CREAT|O_EXCL` 单实例锁，锁内记录 pid/时间；同一进程重复打开或跨进程并发打开均直接失败；`LLMGate.close()` / `run_experiment` 的 `finally` 释放锁。
+- 结果分类拆开：`semantic_block`、`model_error`、`network_error`、`budget_error`、`gate_error`、`parse_error`、`validation_error`、`plan_error`。只有 `semantic_block` 计入“语义阻断正确率”。
+- 真实模式摘要使用“真实”标题、真实 `real_calls` 计数和 `B_llm` 键；Mock 不再伪装成真实结果。
+- E02 审计把“技术门禁”和“密钥凭据”拆开：缺少 `DASHSCOPE_API_KEY` 不再让技术测试失败，但没有凭据时仍为 `NO_GO`，不伪造 GO。
+
+### 8.2 整改后 Mock 结果
+
+运行目录：`build/v060/llm_eval/mock_gatefix/`。原 `build/v060/llm_eval/mock/` 保留不动。
+
+| 指标 | A 规则解析 | B LLM Mock |
+|---|---:|---:|
+| 字段提取正确率 | 0.6889 | 0.9556 |
+| 语义阻断正确率 | 0.7143（5/7） | 1.0000（7/7） |
+| 错误放行数 | 2 | 0 |
+| 调用/解析失败数（不计正确） | 2 | 0 |
+| DesignPlan 完成率 | 0.5000 | 1.0000 |
+
+与旧摘要的差异：旧 B 的“阻断正确率 1.0”把两个 `error` 响应当成了正确的语义阻断，但旧评分器同时把任何非 `selected` 都算正确；整改后先把 `error` 归为语义阻断，把网络/协议/预算失败单独计数，因此 B 的 2 个 `error` 仍算语义阻断，但不再有“调用失败被算正确”的漏洞。A 的 2 个 `parse_error` 仍不计正确。
+
+### 8.3 旧 `--llm` 入口
+
+`agent.py` / `cli.py` 本轮未修改。最小接入方案见 `docs/llm_gate_handoff.md`，由 J1 集成人实施。

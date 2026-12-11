@@ -12,6 +12,7 @@ import hashlib
 import json
 import sys
 import time
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -25,11 +26,18 @@ from .domain.knowledge import DomainError, KnowledgeBase
 from .domain.pipeline import build_plan_from_decision
 from .domain.requirements import Requirement, requirement_from_mapping
 from .llm import (
+    LLMBudgetError,
     LLMConfig,
+    LLMConfigError,
+    LLMConnectionError,
     LLMError,
     LLMGate,
+    LLMHTTPError,
+    LLMPaidCallNotAuthorized,
     LLMProtocolError,
+    LLMTimeoutError,
     ScriptedTransport,
+    Transport,
 )
 from .spec import SpecError
 
@@ -46,6 +54,29 @@ EXPERIMENT_PROMPT_SUFFIX = """
 CASES_PATH = Path(__file__).resolve().parents[2] / "experiments" / "llm_v060" / "cases.yaml"
 DEFAULT_OUT = Path("build") / "v060" / "llm_eval" / "mock"
 
+# 结果分类：语义阻断与调用失败必须分开，不能把网络/协议/预算失败算作“识别正确”。
+OUTCOME_SELECTED = "selected"
+OUTCOME_SEMANTIC_BLOCK = "semantic_block"
+OUTCOME_MODEL_ERROR = "model_error"
+OUTCOME_GATE_ERROR = "gate_error"
+OUTCOME_NETWORK_ERROR = "network_error"
+OUTCOME_BUDGET_ERROR = "budget_error"
+OUTCOME_PARSE_ERROR = "parse_error"
+OUTCOME_VALIDATION_ERROR = "validation_error"
+OUTCOME_PLAN_ERROR = "plan_error"
+OUTCOME_INTERNAL_ERROR = "internal_error"
+
+ERROR_OUTCOMES = frozenset({
+    OUTCOME_MODEL_ERROR,
+    OUTCOME_GATE_ERROR,
+    OUTCOME_NETWORK_ERROR,
+    OUTCOME_BUDGET_ERROR,
+    OUTCOME_PARSE_ERROR,
+    OUTCOME_VALIDATION_ERROR,
+    OUTCOME_PLAN_ERROR,
+    OUTCOME_INTERNAL_ERROR,
+})
+
 
 @dataclass
 class GroupRun:
@@ -60,6 +91,8 @@ class GroupRun:
     plan_ok: bool
     blocking_reasons: list[str]
     error: str | None
+    error_code: str | None
+    outcome: str
     latency_ms: float
     usage: dict[str, Any]
     cost_yuan: float
@@ -79,6 +112,8 @@ class GroupRun:
             "plan_ok": self.plan_ok,
             "blocking_reasons": list(self.blocking_reasons),
             "error": self.error,
+            "error_code": self.error_code,
+            "outcome": self.outcome,
             "latency_ms": self.latency_ms,
             "usage": self.usage,
             "cost_yuan": self.cost_yuan,
@@ -138,19 +173,29 @@ def _decision_and_plan(
     *,
     source: str,
     config_dir: Path,
-) -> tuple[Requirement | None, str, str | None, bool, list[str], str | None]:
+    fallback_outcome: str = OUTCOME_PARSE_ERROR,
+) -> tuple[Requirement | None, str, str | None, bool, list[str], str | None, str]:
+    """返回 requirement/status/topology/plan_ok/reasons/error/outcome。
+
+    ``fallback_outcome`` 只用于 raw 为空：调用方据此把网络错误、预算耗尽、
+    门禁拒绝和解析失败区分开，绝不把失败算成语义阻断。
+    """
     if raw is None:
-        return None, "parse_error", None, False, [], "raw 为空"
+        return None, fallback_outcome, None, False, [], "raw 为空", fallback_outcome
     if "error" in raw:
-        return None, "blocked", None, False, [str(raw["error"])], f"model_error: {raw['error']}"
+        message = str(raw["error"])
+        # 模型明确返回 error 是语义阻断（拒绝猜测/拒绝不支持架构），
+        # 不是传输失败；只有协议解析失败才记为 model_error。
+        return None, "blocked", None, False, [message], None, OUTCOME_SEMANTIC_BLOCK
     try:
         requirement = requirement_from_mapping(raw, source=source)
     except DomainError as exc:
-        return None, "validation_error", None, False, [str(exc)], str(exc)
+        return None, "validation_error", None, False, [str(exc)], str(exc), OUTCOME_VALIDATION_ERROR
 
     result = DecisionEngine(KnowledgeBase.load()).evaluate(requirement)
     plan_ok = False
     error: str | None = None
+    outcome = OUTCOME_SEMANTIC_BLOCK if result.status != "selected" else OUTCOME_SELECTED
     if result.status == "selected":
         try:
             plan, consistency = build_plan_from_decision(
@@ -159,8 +204,10 @@ def _decision_and_plan(
             plan_ok = bool(consistency.ok)
             if not plan_ok:
                 error = "DesignPlan 与决策不一致"
+                outcome = OUTCOME_PLAN_ERROR
         except DomainError as exc:
             error = f"DesignPlan 生成失败：{exc}"
+            outcome = OUTCOME_PLAN_ERROR
     return (
         requirement,
         result.status,
@@ -168,6 +215,7 @@ def _decision_and_plan(
         plan_ok,
         list(result.blocking_reasons),
         error,
+        outcome,
     )
 
 
@@ -196,14 +244,24 @@ def _field_compare(
 def _run_rules(case: dict[str, Any], config_dir: Path) -> GroupRun:
     started = time.perf_counter()
     error: str | None = None
+    error_code: str | None = None
     raw: dict[str, Any] | None = None
+    fallback = OUTCOME_PARSE_ERROR
     try:
         raw = parse_requirement_rules(case["text"])
-    except (SpecError, DomainError) as exc:
+    except SpecError as exc:
         error = str(exc)
+        error_code = "RULES_PARSE"
+    except DomainError as exc:
+        error = str(exc)
+        error_code = "RULES_DOMAIN"
+        fallback = OUTCOME_VALIDATION_ERROR
     latency_ms = round((time.perf_counter() - started) * 1000, 3)
-    requirement, status, topology, plan_ok, reasons, plan_error = _decision_and_plan(
-        raw, source=f"case:{case['id']}:rules", config_dir=config_dir
+    requirement, status, topology, plan_ok, reasons, plan_error, outcome = _decision_and_plan(
+        raw,
+        source=f"case:{case['id']}:rules",
+        config_dir=config_dir,
+        fallback_outcome=fallback,
     )
     if error and plan_error is None:
         plan_error = error
@@ -222,6 +280,8 @@ def _run_rules(case: dict[str, Any], config_dir: Path) -> GroupRun:
         plan_ok=plan_ok,
         blocking_reasons=reasons,
         error=plan_error,
+        error_code=error_code,
+        outcome=outcome,
         latency_ms=latency_ms,
         usage={"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "source": "none"},
         cost_yuan=0.0,
@@ -233,7 +293,9 @@ def _run_rules(case: dict[str, Any], config_dir: Path) -> GroupRun:
 def _run_llm(case: dict[str, Any], gate: LLMGate, config_dir: Path) -> GroupRun:
     started = time.perf_counter()
     error: str | None = None
+    error_code: str | None = None
     raw: dict[str, Any] | None = None
+    fallback = OUTCOME_PARSE_ERROR
     usage: dict[str, Any] = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "source": "none"}
     cost = 0.0
     try:
@@ -245,13 +307,37 @@ def _run_llm(case: dict[str, Any], gate: LLMGate, config_dir: Path) -> GroupRun:
         raw = result.data
         usage = result.usage.to_dict()
         cost = result.cost_yuan
-        if result.status == "model_error":
-            error = str(raw.get("error", "model_error"))
-    except (LLMError, LLMProtocolError) as exc:
-        error = f"{getattr(exc, 'code', 'LLM-999')}: {exc}"
+    except LLMBudgetError as exc:
+        fallback = OUTCOME_BUDGET_ERROR
+        error = f"{exc.code}: {exc}"
+        error_code = exc.code
+    except (LLMTimeoutError, LLMConnectionError, LLMHTTPError) as exc:
+        fallback = OUTCOME_NETWORK_ERROR
+        error = f"{exc.code}: {exc}"
+        error_code = exc.code
+    except LLMProtocolError as exc:
+        # 模型输出不是可解析 JSON / 缺 choices / 空 content，属于模型解析错误。
+        fallback = OUTCOME_MODEL_ERROR
+        error = f"{exc.code}: {exc}"
+        error_code = exc.code
+    except (LLMPaidCallNotAuthorized, LLMConfigError) as exc:
+        fallback = OUTCOME_GATE_ERROR
+        error = f"{exc.code}: {exc}"
+        error_code = exc.code
+    except LLMError as exc:
+        fallback = OUTCOME_GATE_ERROR
+        error = f"{exc.code}: {exc}"
+        error_code = exc.code
+    except Exception as exc:  # 保护实验运行器，不吞掉证据
+        fallback = OUTCOME_INTERNAL_ERROR
+        error = f"{type(exc).__name__}: {exc}"
+        error_code = "INTERNAL"
     latency_ms = round((time.perf_counter() - started) * 1000, 3)
-    requirement, status, topology, plan_ok, reasons, plan_error = _decision_and_plan(
-        raw, source=f"case:{case['id']}:llm_mock", config_dir=config_dir
+    requirement, status, topology, plan_ok, reasons, plan_error, outcome = _decision_and_plan(
+        raw,
+        source=f"case:{case['id']}:llm",
+        config_dir=config_dir,
+        fallback_outcome=fallback,
     )
     if error and plan_error is None:
         plan_error = error
@@ -259,7 +345,7 @@ def _run_llm(case: dict[str, Any], gate: LLMGate, config_dir: Path) -> GroupRun:
         raw, case["expected"]["fields"], case["expected"].get("forbidden_fields")
     )
     return GroupRun(
-        group="B_llm_mock",
+        group="B_llm",
         case_id=case["id"],
         text=case["text"],
         category=case["category"],
@@ -270,6 +356,8 @@ def _run_llm(case: dict[str, Any], gate: LLMGate, config_dir: Path) -> GroupRun:
         plan_ok=plan_ok,
         blocking_reasons=reasons,
         error=plan_error,
+        error_code=error_code,
+        outcome=outcome,
         latency_ms=latency_ms,
         usage=usage,
         cost_yuan=cost,
@@ -283,27 +371,29 @@ def _summarize(rows: list[GroupRun], cases: dict[str, dict[str, Any]]) -> dict[s
     field_ok = sum(1 for row in rows for m in row.field_matches if m["ok"])
     blocked_required = [row for row in rows if cases[row.case_id]["expected"]["decision_status"] != "selected"]
     selected_required = [row for row in rows if cases[row.case_id]["expected"]["decision_status"] == "selected"]
-    blocked_correct = sum(1 for row in blocked_required if row.decision_status != "selected")
-    false_select = sum(1 for row in blocked_required if row.decision_status == "selected")
-    false_block = sum(1 for row in selected_required if row.decision_status != "selected")
-    plan_ok = sum(1 for row in selected_required if row.plan_ok)
+    semantic_correct = sum(1 for row in blocked_required if row.outcome == OUTCOME_SEMANTIC_BLOCK)
+    false_select = sum(1 for row in blocked_required if row.outcome == OUTCOME_SELECTED)
+    false_block = sum(1 for row in selected_required if row.outcome != OUTCOME_SELECTED)
+    plan_ok = sum(1 for row in selected_required if row.outcome == OUTCOME_SELECTED and row.plan_ok)
     topology_ok = sum(
         1 for row in selected_required
-        if row.decision_status == "selected"
+        if row.outcome == OUTCOME_SELECTED
         and row.selected_topology == cases[row.case_id]["expected"].get("selected_topology")
     )
+    outcomes = Counter(row.outcome for row in rows)
+    errors = {key: value for key, value in outcomes.items() if key in ERROR_OUTCOMES}
     return {
         "cases": len(rows),
         "field_total": field_total,
         "field_ok": field_ok,
         "field_accuracy": round(field_ok / field_total, 4) if field_total else 0.0,
         "blocking_cases": len(blocked_required),
-        "blocked_correct": blocked_correct,
-        "blocking_accuracy": round(blocked_correct / len(blocked_required), 4) if blocked_required else None,
+        "blocked_correct": semantic_correct,
+        "blocking_accuracy": round(semantic_correct / len(blocked_required), 4) if blocked_required else None,
         "false_select": false_select,
         "false_select_rate": round(false_select / len(blocked_required), 4) if blocked_required else None,
         "selected_expected": len(selected_required),
-        "selected_actual": sum(1 for row in rows if row.decision_status == "selected"),
+        "selected_actual": outcomes.get(OUTCOME_SELECTED, 0),
         "false_block": false_block,
         "plan_ok": plan_ok,
         "plan_completion_rate": round(plan_ok / len(selected_required), 4) if selected_required else None,
@@ -312,26 +402,36 @@ def _summarize(rows: list[GroupRun], cases: dict[str, dict[str, Any]]) -> dict[s
         "avg_latency_ms": round(sum(row.latency_ms for row in rows) / len(rows), 3) if rows else 0.0,
         "total_cost_yuan": round(sum(row.cost_yuan for row in rows), 9),
         "total_tokens": sum(int(row.usage.get("total_tokens") or 0) for row in rows),
+        "outcomes": dict(sorted(outcomes.items())),
+        "error_outcomes": errors,
+        "error_cases": sum(errors.values()),
+        "model_errors": outcomes.get(OUTCOME_MODEL_ERROR, 0),
+        "network_errors": outcomes.get(OUTCOME_NETWORK_ERROR, 0),
+        "budget_errors": outcomes.get(OUTCOME_BUDGET_ERROR, 0),
     }
 
 
 def _write_summary_markdown(path: Path, result: dict[str, Any]) -> None:
+    mode = result["meta"]["mode"]
+    b_label = "B LLM（Mock）" if mode == "mock" else "B LLM（真实）"
     lines = [
-        "# V0.6.0-B 需求理解对照实验（Mock）",
+        f"# V0.6.0-B 需求理解对照实验（{'Mock' if mode == 'mock' else '真实'}）",
         "",
-        f"> 生成时间：{result['meta']['generated_at']} · 基线：{result['meta']['base_commit']} · 真实调用：0",
+        f"> 生成时间：{result['meta']['generated_at']} · 基线：{result['meta']['base_commit']} · "
+        f"真实调用：{result['meta']['real_calls']}",
         "",
-        "**注意：B 组是冻结的 mock 响应，只验证协议、门禁、评分器和实验流程；不能当作真实 LLM 增益证据。**",
+        f"**注意：{result['meta']['caveat']}**",
         "",
-        "| 指标 | A 规则解析 | B LLM Mock | 差值（B-A） |",
+        f"| 指标 | A 规则解析 | {b_label} | 差值（B-A） |",
         "|---|---:|---:|---:|",
     ]
     a = result["groups"]["A_rules"]["metrics"]
-    b = result["groups"]["B_llm_mock"]["metrics"]
+    b = result["groups"]["B_llm"]["metrics"]
     for key, label, fmt in (
         ("field_accuracy", "字段提取正确率", "{:.4f}"),
-        ("blocking_accuracy", "错误阻断正确率", "{:.4f}"),
+        ("blocking_accuracy", "语义阻断正确率（不含调用失败）", "{:.4f}"),
         ("false_select", "错误放行数", "{}"),
+        ("error_cases", "调用/解析失败数（不计正确）", "{}"),
         ("plan_completion_rate", "DesignPlan 完成率", "{:.4f}"),
         ("avg_latency_ms", "平均耗时 ms", "{:.3f}"),
         ("total_cost_yuan", "总成本 元", "{:.6f}"),
@@ -343,31 +443,46 @@ def _write_summary_markdown(path: Path, result: dict[str, Any]) -> None:
             delta = fmt.format(bv - av)
         else:
             delta = "n/a"
-        lines.append(f"| {label} | {fmt.format(av) if isinstance(av, (int, float)) else 'n/a'} | "
-                     f"{fmt.format(bv) if isinstance(bv, (int, float)) else 'n/a'} | {delta} |")
+        lines.append(
+            f"| {label} | {fmt.format(av) if isinstance(av, (int, float)) else 'n/a'} | "
+            f"{fmt.format(bv) if isinstance(bv, (int, float)) else 'n/a'} | {delta} |"
+        )
     lines += [
         "",
         "## 逐例结果",
         "",
-        "| 案例 | 类别 | A 状态 | A 字段 | B 状态 | B 字段 | B 计划 |",
-        "|---|---|---|---:|---|---:|---|",
+        "| 案例 | 类别 | A 状态 | A 字段 | B 状态 | B 字段 | B 计划 | B 错误 |",
+        "|---|---|---|---:|---|---:|---|---|",
     ]
     by_id_a = {row["case_id"]: row for row in result["groups"]["A_rules"]["cases"]}
-    for row_b in result["groups"]["B_llm_mock"]["cases"]:
+    for row_b in result["groups"]["B_llm"]["cases"]:
         row_a = by_id_a[row_b["case_id"]]
         a_fields = sum(1 for m in row_a["field_matches"] if m["ok"])
         b_fields = sum(1 for m in row_b["field_matches"] if m["ok"])
         total = len(row_b["field_matches"])
+        err = (row_b.get("error") or "").replace("|", "/")[:80]
         lines.append(
             f"| {row_b['case_id']} | {row_b['category']} | {row_a['decision_status']} | "
             f"{a_fields}/{total} | {row_b['decision_status']} | {b_fields}/{total} | "
-            f"{'yes' if row_b['plan_ok'] else 'no'} |"
+            f"{'yes' if row_b['plan_ok'] else 'no'} | {err} |"
         )
+    lines += [
+        "",
+        "## 结果分类",
+        "",
+        "| 组 | 结果分类 | 数量 |",
+        "|---|---|---:|",
+    ]
+    for group in ("A_rules", "B_llm"):
+        for key, value in result["groups"][group]["metrics"]["outcomes"].items():
+            lines.append(f"| {group} | {key} | {value} |")
     lines += [
         "",
         "## 边界",
         "",
-        "- 本轮没有真实 API 请求，不能计算真实模型成本或真实增益。",
+        "- 语义阻断只统计 `semantic_block`；`model_error`、`network_error`、`budget_error`、"
+        "`gate_error`、`parse_error`、`validation_error`、`plan_error` 均不计正确识别需求。",
+        "- Mock 结果只验证协议/门禁/评分器/流程，不是真实 LLM 增益。",
         "- 真实实验必须另行授权，并使用冻结的 cases.yaml、prompt 哈希和预算账本。",
         "- 本实验只测“需求理解 + 同一 ASDA 决策引擎”，不是从零自主绘制任意电路。",
     ]
@@ -381,6 +496,7 @@ def run_experiment(
     config: LLMConfig,
     mode: str = "mock",
     paid_authorized: bool = False,
+    transport: Transport | None = None,
 ) -> dict[str, Any]:
     cases_path = Path(cases_path)
     raw_bytes = cases_path.read_bytes()
@@ -406,6 +522,9 @@ def run_experiment(
             raise LLMProtocolError(f"{cid}: 缺少 mock_response")
         by_id[cid] = case
 
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
     if mode == "real":
         if not paid_authorized:
             raise LLMError("真实付费实验未授权：缺少 --i-know-this-costs-money")
@@ -415,84 +534,93 @@ def run_experiment(
             raise LLMError("真实模式不能使用 mock provider")
         if config.budget_yuan <= 0:
             raise LLMError("真实模式必须设置正数 budget_yuan")
-        gate = LLMGate(config, Path(out_dir) / "llm")
+        gate = LLMGate(config, out_dir / "llm", transport=transport)
     else:
         if config.provider != "mock":
             raise LLMError("本轮只允许 mock 配置；真实调用请显式使用 real 模式并另行授权")
         responses = {cid: case["mock_response"] for cid, case in by_id.items()}
-        gate = LLMGate(config, Path(out_dir) / "llm", transport=ScriptedTransport(responses))
+        gate = LLMGate(config, out_dir / "llm", transport=transport or ScriptedTransport(responses))
 
-    out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "llm_config.json").write_text(
-        json.dumps(config.public_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    preflight = gate.preflight()
-    (out_dir / "llm_preflight.json").write_text(
-        json.dumps(preflight, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    if not preflight["ok"]:
-        raise LLMProtocolError("LLM 预检未通过，拒绝发起任何请求；见 llm_preflight.json")
+    try:
+        (out_dir / "llm_config.json").write_text(
+            json.dumps(config.public_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        preflight = gate.preflight()
+        (out_dir / "llm_preflight.json").write_text(
+            json.dumps(preflight, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        if not preflight["ok"]:
+            raise LLMProtocolError("LLM 预检未通过，拒绝发起任何请求；见 llm_preflight.json")
 
-    config_dir = Path(__file__).resolve().parents[2] / "config"
-    a_rows: list[GroupRun] = []
-    b_rows: list[GroupRun] = []
-    for case in cases:
-        a_rows.append(_run_rules(case, config_dir))
-        b_rows.append(_run_llm(case, gate, config_dir))
+        config_dir = Path(__file__).resolve().parents[2] / "config"
+        a_rows: list[GroupRun] = []
+        b_rows: list[GroupRun] = []
+        for case in cases:
+            a_rows.append(_run_rules(case, config_dir))
+            b_rows.append(_run_llm(case, gate, config_dir))
 
-    a_metrics = _summarize(a_rows, by_id)
-    b_metrics = _summarize(b_rows, by_id)
-    call_log = out_dir / "llm" / "calls.jsonl"
-    real_calls = 0
-    if mode != "mock" and call_log.is_file():
-        real_calls = sum(1 for line in call_log.read_text(encoding="utf-8").splitlines() if line.strip())
-    comparison = {
-        "field_accuracy_delta": round(b_metrics["field_accuracy"] - a_metrics["field_accuracy"], 4),
-        "false_select_delta": b_metrics["false_select"] - a_metrics["false_select"],
-        "plan_completion_delta": (
-            None if a_metrics["plan_completion_rate"] is None or b_metrics["plan_completion_rate"] is None
-            else round(b_metrics["plan_completion_rate"] - a_metrics["plan_completion_rate"], 4)
-        ),
-        "avg_latency_delta_ms": round(b_metrics["avg_latency_ms"] - a_metrics["avg_latency_ms"], 3),
-        "total_cost_delta_yuan": round(b_metrics["total_cost_yuan"] - a_metrics["total_cost_yuan"], 9),
-    }
-    result = {
-        "meta": {
-            "experiment": "V0.6.0-B requirement understanding",
-            "base_commit": BASE_COMMIT,
-            "generated_at": datetime.now().isoformat(timespec="seconds"),
-            "mode": mode,
-            "real_calls": real_calls,
-            "mock_is_oracle": mode == "mock",
-            "cases_path": str(cases_path),
-            "cases_sha256": _sha256_bytes(raw_bytes),
-            "system_prompt_sha256": _sha256_text(SYSTEM_PROMPT_REQUIREMENT),
-            "eval_prompt_sha256": _sha256_text(SYSTEM_PROMPT_REQUIREMENT + EXPERIMENT_PROMPT_SUFFIX),
-            "caveat": (
-                "B 组为冻结 mock 响应；只验证协议/门禁/评分器/流程，不代表真实 LLM 增益。"
-                if mode == "mock" else
-                "真实付费实验；结果只对本轮冻结配置和案例有效。"
+        a_metrics = _summarize(a_rows, by_id)
+        b_metrics = _summarize(b_rows, by_id)
+        call_log = out_dir / "llm" / "calls.jsonl"
+        real_calls = 0
+        if mode != "mock" and call_log.is_file():
+            real_calls = sum(1 for line in call_log.read_text(encoding="utf-8").splitlines() if line.strip())
+        comparison = {
+            "field_accuracy_delta": round(b_metrics["field_accuracy"] - a_metrics["field_accuracy"], 4),
+            "blocking_accuracy_delta": (
+                None if a_metrics["blocking_accuracy"] is None or b_metrics["blocking_accuracy"] is None
+                else round(b_metrics["blocking_accuracy"] - a_metrics["blocking_accuracy"], 4)
             ),
-        },
-        "groups": {
-            "A_rules": {"metrics": a_metrics, "cases": [row.to_dict() for row in a_rows]},
-            "B_llm_mock": {"metrics": b_metrics, "cases": [row.to_dict() for row in b_rows]},
-        },
-        "comparison": comparison,
-    }
-    (out_dir / "result.json").write_text(
-        json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    (out_dir / "cases.jsonl").write_text(
-        "\n".join(
-            json.dumps(row.to_dict(), ensure_ascii=False)
-            for row in (a_rows + b_rows)
-        ) + "\n",
-        encoding="utf-8",
-    )
-    _write_summary_markdown(out_dir / "summary.md", result)
-    return result
+            "false_select_delta": b_metrics["false_select"] - a_metrics["false_select"],
+            "error_cases_delta": b_metrics["error_cases"] - a_metrics["error_cases"],
+            "plan_completion_delta": (
+                None if a_metrics["plan_completion_rate"] is None or b_metrics["plan_completion_rate"] is None
+                else round(b_metrics["plan_completion_rate"] - a_metrics["plan_completion_rate"], 4)
+            ),
+            "avg_latency_delta_ms": round(b_metrics["avg_latency_ms"] - a_metrics["avg_latency_ms"], 3),
+            "total_cost_delta_yuan": round(b_metrics["total_cost_yuan"] - a_metrics["total_cost_yuan"], 9),
+        }
+        result = {
+            "meta": {
+                "experiment": "V0.6.0-B requirement understanding",
+                "base_commit": BASE_COMMIT,
+                "generated_at": datetime.now().isoformat(timespec="seconds"),
+                "mode": mode,
+                "b_group": "B_llm",
+                "b_mode": mode,
+                "b_is_mock": mode == "mock",
+                "real_calls": real_calls,
+                "mock_is_oracle": mode == "mock",
+                "cases_path": str(cases_path),
+                "cases_sha256": _sha256_bytes(raw_bytes),
+                "system_prompt_sha256": _sha256_text(SYSTEM_PROMPT_REQUIREMENT),
+                "eval_prompt_sha256": _sha256_text(SYSTEM_PROMPT_REQUIREMENT + EXPERIMENT_PROMPT_SUFFIX),
+                "caveat": (
+                    "B 组为冻结 mock 响应；只验证协议/门禁/评分器/流程，不代表真实 LLM 增益。"
+                    if mode == "mock" else
+                    "真实付费实验；结果只对本轮冻结配置和案例有效。"
+                ),
+            },
+            "groups": {
+                "A_rules": {"mode": "rules", "metrics": a_metrics, "cases": [row.to_dict() for row in a_rows]},
+                "B_llm": {"mode": mode, "metrics": b_metrics, "cases": [row.to_dict() for row in b_rows]},
+            },
+            "comparison": comparison,
+        }
+        (out_dir / "result.json").write_text(
+            json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+        (out_dir / "cases.jsonl").write_text(
+            "\n".join(
+                json.dumps(row.to_dict(), ensure_ascii=False)
+                for row in (a_rows + b_rows)
+            ) + "\n",
+            encoding="utf-8",
+        )
+        _write_summary_markdown(out_dir / "summary.md", result)
+        return result
+    finally:
+        gate.close()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -517,10 +645,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"LLM 实验失败：{getattr(exc, 'code', 'LLM-999')} {exc}", file=sys.stderr)
         return 2
     a = result["groups"]["A_rules"]["metrics"]
-    b = result["groups"]["B_llm_mock"]["metrics"]
+    b = result["groups"]["B_llm"]["metrics"]
     print(f"cases={a['cases']} mode={result['meta']['mode']} real_calls={result['meta']['real_calls']}")
-    print(f"A 字段={a['field_accuracy']:.4f} 错误放行={a['false_select']} 计划={a['plan_completion_rate']}")
-    print(f"B 字段={b['field_accuracy']:.4f} 错误放行={b['false_select']} 计划={b['plan_completion_rate']}")
+    print(f"A 字段={a['field_accuracy']:.4f} 语义阻断={a['blocking_accuracy']} 错误={a['error_cases']}")
+    print(f"B 字段={b['field_accuracy']:.4f} 语义阻断={b['blocking_accuracy']} 错误={b['error_cases']}")
     print(f"输出：{args.out}")
     return 0
 

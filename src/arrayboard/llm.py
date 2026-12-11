@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import socket
@@ -92,6 +93,43 @@ def estimate_tokens(obj: Any) -> int:
     return max(1, len(raw) + 256)
 
 
+# 这些字段必须由 LLMConfig / _request_body 唯一控制，不能由 extra_body 覆盖。
+_CONTROLLED_BODY_KEYS = frozenset({
+    "model",
+    "max_tokens",
+    "max_completion_tokens",
+    "messages",
+    "stream",
+    "temperature",
+    "response_format",
+    "n",
+    "stop",
+    "tools",
+    "tool_choice",
+})
+
+
+def _finite_number(value: Any, name: str) -> float:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        raise LLMConfigError(f"{name} 必须是有限数值，不接受布尔或字符串")
+    number = float(value)
+    if not math.isfinite(number):
+        raise LLMConfigError(f"{name} 必须是有限数值，拒绝 NaN/Infinity")
+    return number
+
+
+def _strict_int(value: Any, name: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise LLMConfigError(f"{name} 必须是整数，不接受布尔或小数")
+    return int(value)
+
+
+def _strict_bool(value: Any, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise LLMConfigError(f"{name} 必须是布尔值 true/false，不接受字符串或数字")
+    return value
+
+
 @dataclass(frozen=True)
 class LLMPrice:
     input_per_million_cny: float = 0.0
@@ -100,19 +138,27 @@ class LLMPrice:
     @classmethod
     def from_mapping(cls, raw: Any) -> "LLMPrice":
         if raw is None:
-            return cls()
+            raw = {}
         if not isinstance(raw, dict):
             raise LLMConfigError("price 必须是映射")
         price = cls(
-            input_per_million_cny=float(raw.get("input_per_million_cny", 0)),
-            output_per_million_cny=float(raw.get("output_per_million_cny", 0)),
+            input_per_million_cny=_finite_number(raw.get("input_per_million_cny", 0), "price.input_per_million_cny"),
+            output_per_million_cny=_finite_number(raw.get("output_per_million_cny", 0), "price.output_per_million_cny"),
         )
         price.validate()
         return price
 
     def validate(self) -> None:
-        if self.input_per_million_cny < 0 or self.output_per_million_cny < 0:
-            raise LLMConfigError("price 不能为负数")
+        for name, value in (
+            ("price.input_per_million_cny", self.input_per_million_cny),
+            ("price.output_per_million_cny", self.output_per_million_cny),
+        ):
+            if not isinstance(value, (int, float)) or isinstance(value, bool):
+                raise LLMConfigError(f"{name} 必须是有限数值")
+            if not math.isfinite(float(value)):
+                raise LLMConfigError(f"{name} 拒绝 NaN/Infinity")
+            if float(value) < 0:
+                raise LLMConfigError(f"{name} 不能为负数")
 
     def cost(self, prompt_tokens: int, completion_tokens: int) -> float:
         return round(
@@ -166,49 +212,95 @@ class LLMConfig:
             raw = {}
         if not isinstance(raw, dict):
             raise LLMConfigError("LLM 配置顶层必须是映射")
-        provider = str(raw.get("provider", "mock")).strip().lower()
+
+        provider_raw = raw.get("provider", "mock")
+        if not isinstance(provider_raw, str):
+            raise LLMConfigError("provider 必须是字符串")
+        provider = provider_raw.strip().lower()
         if provider not in {"mock", "openai", "bailian"}:
             raise LLMConfigError("provider 只支持 mock/openai/bailian")
-        model = str(raw.get("model", "mock-requirement-v1")).strip()
-        if not model:
-            raise LLMConfigError("model 不能为空")
+
+        model_raw = raw.get("model", "mock-requirement-v1")
+        if not isinstance(model_raw, str) or not model_raw.strip():
+            raise LLMConfigError("model 必须是非空字符串")
+        model = model_raw.strip()
+
+        base_url_raw = raw.get("base_url", "https://api.openai.com/v1")
+        if not isinstance(base_url_raw, str):
+            raise LLMConfigError("base_url 必须是字符串")
+        api_key_env_raw = raw.get("api_key_env", "LLM_API_KEY")
+        if not isinstance(api_key_env_raw, str) or not api_key_env_raw.strip():
+            raise LLMConfigError("api_key_env 必须是非空字符串")
+
+        extra_raw = raw.get("extra_body")
+        if extra_raw is None:
+            extra_raw = {}
+        if not isinstance(extra_raw, dict):
+            raise LLMConfigError("extra_body 必须是映射")
+        extra_body: dict[str, Any] = {}
+        for key, value in extra_raw.items():
+            if not isinstance(key, str) or not key.strip():
+                raise LLMConfigError("extra_body 的键必须是非空字符串")
+            if key.strip().lower() in _CONTROLLED_BODY_KEYS:
+                raise LLMConfigError(
+                    f"extra_body 不允许覆盖受控字段 {key!r}；"
+                    "model/max_tokens/messages/stream/temperature/response_format 只能由门禁设置"
+                )
+            extra_body[key] = value
+        try:
+            json.dumps(extra_body, ensure_ascii=False)
+        except (TypeError, ValueError) as exc:
+            raise LLMConfigError(f"extra_body 必须可 JSON 序列化：{exc}") from exc
+
         config = cls(
             provider=provider,
             model=model,
-            base_url=str(raw.get("base_url", "https://api.openai.com/v1")).rstrip("/"),
-            api_key_env=str(raw.get("api_key_env", "LLM_API_KEY")).strip(),
-            timeout_s=float(raw.get("timeout_s", 60.0)),
-            max_output_tokens=int(raw.get("max_output_tokens", 1024)),
-            temperature=float(raw.get("temperature", 0.0)),
-            budget_yuan=float(raw.get("budget_yuan", 0.0)),
+            base_url=base_url_raw.rstrip("/"),
+            api_key_env=api_key_env_raw.strip(),
+            timeout_s=_finite_number(raw.get("timeout_s", 60.0), "timeout_s"),
+            max_output_tokens=_strict_int(raw.get("max_output_tokens", 1024), "max_output_tokens"),
+            temperature=_finite_number(raw.get("temperature", 0.0), "temperature"),
+            budget_yuan=_finite_number(raw.get("budget_yuan", 0.0), "budget_yuan"),
             price=LLMPrice.from_mapping(raw.get("price")),
-            allow_paid=bool(raw.get("allow_paid", False)),
-            max_retries=int(raw.get("max_retries", 0)),
-            response_format_json=bool(raw.get("response_format_json", True)),
-            extra_body=dict(raw.get("extra_body") or {}),
+            allow_paid=_strict_bool(raw.get("allow_paid", False), "allow_paid"),
+            max_retries=_strict_int(raw.get("max_retries", 0), "max_retries"),
+            response_format_json=_strict_bool(raw.get("response_format_json", True), "response_format_json"),
+            extra_body=extra_body,
         )
         config.validate()
         return config
 
     def validate(self) -> None:
+        if not isinstance(self.provider, str) or self.provider not in {"mock", "openai", "bailian"}:
+            raise LLMConfigError("provider 只支持 mock/openai/bailian")
+        if not isinstance(self.model, str) or not self.model:
+            raise LLMConfigError("model 不能为空")
         if self.provider != "mock" and not self.base_url.startswith(("http://", "https://")):
             raise LLMConfigError("base_url 必须是 http(s) URL")
         if not self.api_key_env:
             raise LLMConfigError("api_key_env 不能为空")
-        if not (0 < self.timeout_s <= 600):
-            raise LLMConfigError("timeout_s 必须在 (0, 600] 秒")
+        if not math.isfinite(float(self.timeout_s)) or not (0 < self.timeout_s <= 600):
+            raise LLMConfigError("timeout_s 必须在 (0, 600] 秒且为有限数")
         if not (1 <= self.max_output_tokens <= 128000):
             raise LLMConfigError("max_output_tokens 必须在 1–128000")
-        if not (0 <= self.temperature <= 2):
-            raise LLMConfigError("temperature 必须在 0–2")
-        if self.budget_yuan < 0:
-            raise LLMConfigError("budget_yuan 不能为负数")
+        if not math.isfinite(float(self.temperature)) or not (0 <= self.temperature <= 2):
+            raise LLMConfigError("temperature 必须在 0–2 且为有限数")
+        if not math.isfinite(float(self.budget_yuan)) or self.budget_yuan < 0:
+            raise LLMConfigError("budget_yuan 必须是有限非负数")
+        if self.provider != "mock":
+            if self.budget_yuan <= 0:
+                raise LLMConfigError("真实 provider 必须设置正数 budget_yuan")
+            if self.price.input_per_million_cny + self.price.output_per_million_cny <= 0:
+                raise LLMConfigError("真实 provider 必须有有效计费单价；零单价配置拒绝")
         if self.max_retries < 0 or self.max_retries > 2:
             raise LLMConfigError("max_retries 只允许 0–2")
         if self.max_retries != 0:
             raise LLMConfigError("V0.6.0-B 不自动重试；max_retries 必须为 0，避免重复计费")
         if not isinstance(self.extra_body, dict):
             raise LLMConfigError("extra_body 必须是映射")
+        for key in self.extra_body:
+            if str(key).strip().lower() in _CONTROLLED_BODY_KEYS:
+                raise LLMConfigError(f"extra_body 不允许覆盖受控字段 {key!r}")
         self.price.validate()
 
     def api_key_present(self) -> bool:
@@ -231,6 +323,7 @@ class LLMConfig:
             "allow_paid": self.allow_paid,
             "max_retries": self.max_retries,
             "response_format_json": self.response_format_json,
+            "extra_body_keys": sorted(self.extra_body.keys()),
         }
 
 
@@ -261,22 +354,130 @@ class LLMResult:
 class BudgetLedger:
     """单目录持久化预算账本；金额单位人民币元。
 
-    这不是 E02 的完整跨进程账本，只服务于本轮 LLM 实验。
-    真实调用仍按“请求前预留、响应后结算”执行，不允许先发请求再发现超预算。
+    强制性单实例：账本旁使用 O_CREAT|O_EXCL 锁文件，整个账本生命周期只允许
+    一个进程/实例进入；并发第二个实例直接失败，不允许“读旧余额再各自预留”。
+    这借鉴 Benchmark ``BudgetLedger`` 的独占锁与预留/结算语义，但账本格式独立。
     """
 
     def __init__(self, path: Path, limit_yuan: float):
         self.path = Path(path)
-        self.limit = round(float(limit_yuan), 6)
+        self.lock_path = self.path.with_name(self.path.name + ".lock")
+        self.limit = round(_finite_number(limit_yuan, "budget limit"), 6)
         if self.limit < 0:
             raise LLMBudgetError("预算上限不能为负数")
-        self.data = self._load()
-        if float(self.data.get("limit_yuan", self.limit)) != self.limit:
-            raise LLMBudgetError(
-                f"账本上限 {self.data.get('limit_yuan')} 与本次 {self.limit} 不一致；不允许中途改预算"
-            )
-        if not self.path.is_file():
-            self._save()
+        self._lock_acquired = False
+        self._acquire_lock()
+        try:
+            self.data = self._load()
+            if float(self.data.get("limit_yuan", self.limit)) != self.limit:
+                raise LLMBudgetError(
+                    f"账本上限 {self.data.get('limit_yuan')} 与本次 {self.limit} 不一致；不允许中途改预算"
+                )
+            if not self.path.is_file():
+                self._save()
+        except Exception:
+            self.close()
+            raise
+
+    def _read_lock(self) -> dict[str, Any]:
+        try:
+            data = json.loads(self.lock_path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, json.JSONDecodeError):
+            return {}
+
+    @staticmethod
+    def _pid_alive(pid: int) -> bool:
+        if pid <= 0:
+            return False
+        if os.name == "nt":
+            try:
+                import ctypes
+
+                kernel32 = ctypes.windll.kernel32
+                handle = kernel32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+                if not handle:
+                    return False
+                try:
+                    return True
+                finally:
+                    kernel32.CloseHandle(handle)
+            except Exception:
+                return False
+        try:
+            os.kill(int(pid), 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+
+    def _acquire_lock(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        for _ in range(4):
+            try:
+                fd = os.open(str(self.lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError:
+                info = self._read_lock()
+                try:
+                    pid = int(info.get("pid") or 0)
+                except (TypeError, ValueError):
+                    pid = 0
+                if pid == os.getpid():
+                    raise LLMBudgetError("同一进程重复打开同一账本；拒绝并发执行")
+                if pid and self._pid_alive(pid):
+                    raise LLMBudgetError(f"另一个进程正在使用预算账本（pid={pid}）；拒绝并发执行")
+                try:
+                    age = time.time() - self.lock_path.stat().st_mtime
+                except FileNotFoundError:
+                    continue
+                if not pid and age < 2.0:
+                    time.sleep(0.2)
+                    continue
+                try:
+                    self.lock_path.unlink()
+                except FileNotFoundError:
+                    pass
+                continue
+            else:
+                payload = {
+                    "pid": os.getpid(),
+                    "created_at": datetime.now().isoformat(timespec="seconds"),
+                    "path": str(self.path),
+                }
+                try:
+                    os.write(fd, json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+                except Exception:
+                    try:
+                        os.close(fd)
+                    finally:
+                        self.lock_path.unlink(missing_ok=True)
+                    raise
+                else:
+                    os.close(fd)
+                self._lock_acquired = True
+                return
+        raise LLMBudgetError("无法取得预算账本独占锁；拒绝并发执行")
+
+    def close(self) -> None:
+        if not self._lock_acquired:
+            return
+        try:
+            info = self._read_lock()
+            if int(info.get("pid") or 0) in (0, os.getpid()):
+                self.lock_path.unlink(missing_ok=True)
+        except (OSError, ValueError):
+            pass
+        finally:
+            self._lock_acquired = False
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
 
     def _load(self) -> dict[str, Any]:
         if self.path.is_file():
@@ -311,7 +512,7 @@ class BudgetLedger:
         )
 
     def reserve(self, amount: float, meta: dict[str, Any]) -> str:
-        amount = round(float(amount), 9)
+        amount = round(_finite_number(amount, "reserve amount"), 9)
         if amount <= 0:
             raise LLMBudgetError("预留金额必须为正")
         if amount > self.available() + 1e-9:
@@ -338,7 +539,9 @@ class BudgetLedger:
         return rid
 
     def commit(self, rid: str, actual_yuan: float, note: str = "") -> dict[str, Any]:
-        actual = round(max(0.0, float(actual_yuan)), 9)
+        actual = round(_finite_number(actual_yuan, "actual cost"), 9)
+        if actual < 0:
+            raise LLMBudgetError("实际费用不能为负数")
         reservation = (self.data.get("reservations") or {}).pop(rid, None)
         if not reservation:
             raise LLMBudgetError(f"预留不存在或已结算：{rid}")
@@ -569,8 +772,20 @@ class LLMGate:
         if self.config.response_format_json:
             payload["response_format"] = {"type": "json_object"}
         for key, value in self.config.extra_body.items():
+            if str(key).strip().lower() in _CONTROLLED_BODY_KEYS:
+                raise LLMConfigError(f"extra_body 不允许覆盖受控字段 {key!r}")
             payload[key] = value
         return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+
+    def close(self) -> None:
+        if self.ledger is not None:
+            self.ledger.close()
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
 
     def complete(
         self,
