@@ -9,6 +9,8 @@ from typing import Any
 from .knowledge import Topology
 from .requirements import Requirement
 
+SUPPORTED_R_REF_KOHM = (10.0,)
+
 
 @dataclass(frozen=True)
 class ElectricalResult:
@@ -18,6 +20,10 @@ class ElectricalResult:
     mux_count: int
     levels: int
     channels_per_mux: int
+    row_enable_gpio: int
+    col_enable_gpio: int
+    digital_gpio_needed: int
+    adc_needed: int
     gpio_needed: int
     gpio_breakdown: dict[str, int]
     connector_count: int
@@ -26,6 +32,10 @@ class ElectricalResult:
     adc_conversion_us: float
     overhead_us: float
     frame_time_ms: float
+    scan_fps: float
+    output_overhead_ms: float | None
+    output_frame_time_ms: float | None
+    output_fps: float | None
     max_fps: float
     adc_low_v: float
     adc_high_v: float
@@ -48,7 +58,7 @@ class ElectricalResult:
 
     @property
     def eligible(self) -> bool:
-        return all(bool(item["ok"]) for item in self.checks.values() if item.get("hard", True))
+        return not self.hard_failures and not self.conditional_reasons
 
     @property
     def warnings(self) -> list[str]:
@@ -59,12 +69,25 @@ class ElectricalResult:
         ]
 
     @property
-    def failures(self) -> list[str]:
+    def hard_failures(self) -> list[str]:
         return [
             str(item["message"])
             for item in self.checks.values()
-            if not item.get("ok", False) and item.get("hard", True)
+            if not item.get("ok", False) and item.get("hard", True) and not item.get("conditional", False)
         ]
+
+    @property
+    def conditional_reasons(self) -> list[str]:
+        return [
+            str(item["message"])
+            for item in self.checks.values()
+            if item.get("conditional", False) and not item.get("ok", False)
+        ]
+
+    @property
+    def failures(self) -> list[str]:
+        """兼容旧调用：硬失败，不含待确认项。"""
+        return self.hard_failures
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -82,16 +105,26 @@ def calculate(topology: Topology, req: Requirement) -> ElectricalResult:
     mux_count = row_banks + col_banks
     levels = 1  # 当前两种候选都是一级模拟复用 + bank 使能，不是级联树。
     address_gpio = topology.address_gpio_per_axis * 2
-    enable_gpio = topology.enable_gpio_per_extra_bank * max(0, row_banks - 1) \
-        + topology.enable_gpio_per_extra_bank * max(0, col_banks - 1)
-    adc_gpio = topology.adc_gpio
-    gpio_needed = address_gpio + enable_gpio + adc_gpio
+    # planner 在多 bank 时为每个 bank 分配独立 INH（包括第一个 bank），
+    # 单 bank 时 INH 直接接地，不占宿主 GPIO。
+    row_enable_gpio = row_banks if row_banks > 1 else 0
+    col_enable_gpio = col_banks if col_banks > 1 else 0
+    enable_gpio = row_enable_gpio + col_enable_gpio
+    digital_gpio_needed = address_gpio + enable_gpio
+    adc_needed = topology.adc_gpio
+    gpio_needed = digital_gpio_needed + adc_needed
     connector_count = math.ceil((req.rows + req.cols) / channels)
 
     settle_us = req.settle_us if req.settle_us is not None else topology.default_settle_us
     point_us = settle_us + topology.adc_conversion_us + topology.overhead_us
     frame_time_ms = req.crosspoints * point_us / 1000.0
-    max_fps = 1000.0 / frame_time_ms if frame_time_ms > 0 else 0.0
+    scan_fps = 1000.0 / frame_time_ms if frame_time_ms > 0 else 0.0
+    if req.output_overhead_ms is None:
+        output_frame_time_ms = None
+        output_fps = None
+    else:
+        output_frame_time_ms = frame_time_ms + req.output_overhead_ms
+        output_fps = 1000.0 / output_frame_time_ms if output_frame_time_ms > 0 else 0.0
 
     r_on_total = 2.0 * topology.r_on_ohm
     denom = lambda r_kohm: r_kohm * 1000.0 + req.r_ref_kohm * 1000.0 + r_on_total
@@ -101,7 +134,8 @@ def calculate(topology: Topology, req: Requirement) -> ElectricalResult:
     adc_headroom = min(adc_low, req.adc_vref - adc_high)
     # |dV/dR| = Vexc*Rref/(R+Rref+Ron)^2，R 用 Ω。
     dv_dr = topology.excitation_v * req.r_ref_kohm * 1000.0 / (denom(req.r_rest_kohm) ** 2)
-    sensitivity_mv_per_kohm = abs(dv_dr) * 1000.0
+    # V/Ω 转 mV/kΩ：×1000 (V→mV) ×1000 (Ω→kΩ) = ×1e6。
+    sensitivity_mv_per_kohm = abs(dv_dr) * 1_000_000.0
     code_v = req.adc_vref / (2 ** req.adc_bits)
     sensitivity_codes_per_kohm = sensitivity_mv_per_kohm / 1000.0 / code_v
     selected_current_ma = topology.excitation_v / denom(req.r_press_kohm) * 1000.0
@@ -144,14 +178,14 @@ def calculate(topology: Topology, req: Requirement) -> ElectricalResult:
     )
     check(
         "gpio",
-        req.gpio_available >= gpio_needed,
-        f"需要 {gpio_needed} 个 GPIO（地址 {address_gpio} + 使能 {enable_gpio} + ADC {adc_gpio}），"
-        f"可用 {req.gpio_available}",
+        req.gpio_available >= digital_gpio_needed,
+        f"数字 GPIO 需要 {digital_gpio_needed}（地址 {address_gpio} + INH {enable_gpio}），"
+        f"可用 {req.gpio_available}；ADC 另计 {adc_needed} 路（可用 {req.adc_channels}）",
     )
     check(
         "adc_channels",
-        req.adc_channels >= 1,
-        f"需要 1 路 ADC，宿主提供 {req.adc_channels}",
+        req.adc_channels >= adc_needed,
+        f"需要 {adc_needed} 路 ADC，宿主提供 {req.adc_channels}",
     )
     adc_ok = adc_low >= 0 and adc_high <= req.adc_vref
     check(
@@ -161,12 +195,19 @@ def calculate(topology: Topology, req: Requirement) -> ElectricalResult:
         f"余量 {adc_headroom * 1000:.1f} mV",
     )
     if req.min_fps is not None:
-        fps_ok = max_fps + 1e-9 >= req.min_fps
-        check(
-            "fps",
-            fps_ok,
-            f"预算 {max_fps:.2f} FPS，需求 ≥{req.min_fps:g} FPS",
-        )
+        fps_value = output_fps if output_fps is not None else scan_fps
+        fps_ok = fps_value + 1e-9 >= req.min_fps
+        if output_fps is None:
+            fps_message = (
+                f"扫描上限 {scan_fps:.2f} FPS，需求 ≥{req.min_fps:g} FPS；"
+                "完整数据输出帧率未建模（串口/USB 开销待实测）"
+            )
+        else:
+            fps_message = (
+                f"扫描上限 {scan_fps:.2f} FPS；完整输出 {output_fps:.2f} FPS"
+                f"（+{req.output_overhead_ms:g} ms/帧），需求 ≥{req.min_fps:g} FPS"
+            )
+        check("fps", fps_ok, fps_message, hard=True, basis="output" if output_fps is not None else "scan")
     current_ok = supply_current_ma <= req.max_supply_ma
     check(
         "supply_current",
@@ -183,9 +224,15 @@ def calculate(topology: Topology, req: Requirement) -> ElectricalResult:
         cost_ok, cost_status = True, "within"
         cost_message = f"估算 ¥{topology.cost_low_cny:g}–{topology.cost_high_cny:g} 在上限 ¥{req.max_cost_cny:g} 内"
     else:
-        cost_ok, cost_status = True, "marginal"
-        cost_message = f"估算 ¥{topology.cost_low_cny:g}–{topology.cost_high_cny:g} 跨上限 ¥{req.max_cost_cny:g}，按可行但风险处理"
-    check("cost", cost_ok, cost_message, hard=True, status=cost_status)
+        cost_ok, cost_status = False, "marginal"
+        cost_message = (
+            f"估算 ¥{topology.cost_low_cny:g}–{topology.cost_high_cny:g} 跨越上限 "
+            f"¥{req.max_cost_cny:g}；只能标为待确认，不能宣称满足硬预算"
+        )
+    check(
+        "cost", cost_ok, cost_message, hard=True,
+        status=cost_status, conditional=(cost_status == "marginal"),
+    )
 
     if board_area is None:
         check(
@@ -211,15 +258,29 @@ def calculate(topology: Topology, req: Requirement) -> ElectricalResult:
         mux_count=mux_count,
         levels=levels,
         channels_per_mux=channels,
+        row_enable_gpio=row_enable_gpio,
+        col_enable_gpio=col_enable_gpio,
+        digital_gpio_needed=digital_gpio_needed,
+        adc_needed=adc_needed,
         gpio_needed=gpio_needed,
-        gpio_breakdown={"address": address_gpio, "enable": enable_gpio, "adc": adc_gpio},
+        gpio_breakdown={
+            "address": address_gpio,
+            "inh": enable_gpio,
+            "digital": digital_gpio_needed,
+            "adc": adc_needed,
+            "total_signal_pins": gpio_needed,
+        },
         connector_count=connector_count,
         crosspoints=req.crosspoints,
         settle_us=settle_us,
         adc_conversion_us=topology.adc_conversion_us,
         overhead_us=topology.overhead_us,
         frame_time_ms=frame_time_ms,
-        max_fps=max_fps,
+        scan_fps=scan_fps,
+        output_overhead_ms=req.output_overhead_ms,
+        output_frame_time_ms=output_frame_time_ms,
+        output_fps=output_fps,
+        max_fps=scan_fps,
         adc_low_v=adc_low,
         adc_high_v=adc_high,
         adc_span_v=adc_span,

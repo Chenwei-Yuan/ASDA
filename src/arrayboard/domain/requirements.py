@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -9,6 +11,10 @@ from typing import Any
 import yaml
 
 from .knowledge import ALLOWED_KNOWLEDGE_CATEGORIES, DomainError
+
+
+DEFAULT_HOSTS_PATH = Path(__file__).resolve().parents[3] / "config" / "hosts.yaml"
+HOSTS_PATH_ENV = "ASDA_HOSTS_CONFIG"
 
 
 PRIORITY_KEYS = ("cost", "performance", "gpio", "simplicity", "evidence")
@@ -45,6 +51,12 @@ class Requirement:
     require_evidence: str
     board_max_mm: tuple[float, float] | None = None
     mechanical_hard: bool = False
+    output_overhead_ms: float | None = None
+    adc_pin: str = "A0"
+    host_valid: bool = True
+    host_issues: tuple[str, ...] = ()
+    parameter_sources: dict[str, str] = field(default_factory=dict)
+    unconfirmed: tuple[str, ...] = ()
     priorities: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_PRIORITIES))
 
     @property
@@ -62,7 +74,10 @@ class Requirement:
 def _as_number(value: Any, field_name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise DomainError(f"{field_name} 必须是数字，当前为 {value!r}")
-    return float(value)
+    number = float(value)
+    if not math.isfinite(number):
+        raise DomainError(f"{field_name} 必须是有限数，当前为 {value!r}")
+    return number
 
 
 def _as_int(value: Any, field_name: str) -> int:
@@ -96,40 +111,131 @@ def load_requirement(path: str | Path) -> Requirement:
     cols = _as_int(array.get("cols"), "array.cols")
     if not (2 <= rows <= 16 and 2 <= cols <= 16):
         raise DomainError("array.rows/cols 必须在 2–16 之间")
-    pitch = _as_number(array.get("pitch_mm", 20), "array.pitch_mm")
+
+    board = str(host.get("board", "unknown")).strip()
+    hosts_path = Path(os.environ.get(HOSTS_PATH_ENV) or DEFAULT_HOSTS_PATH)
+    try:
+        hosts = yaml.safe_load(hosts_path.read_text(encoding="utf-8-sig"))["hosts"]
+    except (OSError, UnicodeError, yaml.YAMLError, KeyError, TypeError) as exc:
+        raise DomainError(f"宿主库加载失败：{hosts_path}：{exc}") from exc
+    profile = hosts.get(board) if isinstance(hosts, dict) else None
+
+    sources: dict[str, str] = {"array.rows": "explicit", "array.cols": "explicit"}
+
+    def pick(
+        container: dict[str, Any],
+        key: str,
+        default: Any,
+        label: str,
+        *,
+        missing: str = "default",
+    ) -> Any:
+        if key in container:
+            sources[label] = "explicit"
+            return container[key]
+        sources[label] = missing
+        return default
+
+    pitch = _as_number(
+        pick(array, "pitch_mm", 20, "array.pitch_mm", missing="assumption"),
+        "array.pitch_mm",
+    )
     if not (5 <= pitch <= 100):
         raise DomainError("array.pitch_mm 必须在 5–100 之间")
 
-    supply = _as_number(host.get("supply_v", 5), "host.supply_v")
-    logic = _as_number(host.get("logic_v", supply), "host.logic_v")
-    adc_vref = _as_number(host.get("adc_vref", supply), "host.adc_vref")
-    adc_bits = _as_int(host.get("adc_bits", 10), "host.adc_bits")
+    host_supply = float(profile.get("supply_v", 5)) if profile else None
+    host_logic = float(profile.get("logic_v", profile.get("supply_v", 5))) if profile else None
+    host_adc_bits = int(profile.get("adc_bits", 10)) if profile else None
+    host_adc_vref = float(profile.get("adc_vref", profile.get("supply_v", 5))) if profile else None
+    host_digital = list(profile.get("digital_pins") or []) if profile else []
+    host_adc = list(profile.get("adc_pins") or []) if profile else []
+
+    supply = _as_number(
+        pick(host, "supply_v", host_supply if host_supply is not None else 5,
+             "host.supply_v", missing="host_default" if profile else "unconfirmed"),
+        "host.supply_v",
+    )
+    logic = _as_number(
+        pick(host, "logic_v", host_logic if host_logic is not None else supply,
+             "host.logic_v", missing="host_default" if profile else "unconfirmed"),
+        "host.logic_v",
+    )
+    adc_vref = _as_number(
+        pick(host, "adc_vref", host_adc_vref if host_adc_vref is not None else supply,
+             "host.adc_vref", missing="host_default" if profile else "unconfirmed"),
+        "host.adc_vref",
+    )
+    adc_bits = _as_int(
+        pick(host, "adc_bits", host_adc_bits if host_adc_bits is not None else 10,
+             "host.adc_bits", missing="host_default" if profile else "unconfirmed"),
+        "host.adc_bits",
+    )
     if adc_bits not in (10, 12, 16):
         raise DomainError("host.adc_bits 只支持 10/12/16")
-    gpio_available = _as_int(host.get("gpio_available", 14), "host.gpio_available")
-    adc_channels = _as_int(host.get("adc_channels", 8), "host.adc_channels")
-    if gpio_available < 1 or adc_channels < 1:
-        raise DomainError("host.gpio_available/adc_channels 必须为正整数")
+    gpio_available = _as_int(
+        pick(host, "gpio_available", len(host_digital),
+             "host.gpio_available", missing="host_capacity" if profile else "unconfirmed"),
+        "host.gpio_available",
+    )
+    adc_channels = _as_int(
+        pick(host, "adc_channels", len(host_adc),
+             "host.adc_channels", missing="host_capacity" if profile else "unconfirmed"),
+        "host.adc_channels",
+    )
+    adc_pin = str(pick(host, "adc_pin", "A0", "host.adc_pin"))
+    if gpio_available < 0 or adc_channels < 1:
+        raise DomainError("host.gpio_available 必须 ≥0，adc_channels 必须为正整数")
+    if supply <= 0 or logic <= 0 or adc_vref <= 0:
+        raise DomainError("host.supply_v/logic_v/adc_vref 必须为正数")
 
     max_cost_raw = constraints.get("max_cost_cny")
     max_cost = None if max_cost_raw is None else _as_number(max_cost_raw, "constraints.max_cost_cny")
+    sources["constraints.max_cost_cny"] = "explicit" if max_cost_raw is not None else "assumption"
+    if max_cost is not None and max_cost <= 0:
+        raise DomainError("constraints.max_cost_cny 必须为正数，0 不是有效预算")
     min_fps_raw = constraints.get("min_fps")
     min_fps = None if min_fps_raw is None else _as_number(min_fps_raw, "constraints.min_fps")
+    sources["constraints.min_fps"] = "explicit" if min_fps_raw is not None else "assumption"
+    if min_fps is not None and min_fps <= 0:
+        raise DomainError("constraints.min_fps 必须为正数")
     settle_raw = constraints.get("settle_us")
     settle_us = None if settle_raw is None else _as_number(settle_raw, "constraints.settle_us")
+    sources["constraints.settle_us"] = "explicit" if settle_raw is not None else "assumption"
+    if settle_us is not None and settle_us <= 0:
+        raise DomainError("constraints.settle_us 必须为正数")
+    output_raw = constraints.get("output_overhead_ms")
+    output_overhead = None if output_raw is None else _as_number(output_raw, "constraints.output_overhead_ms")
+    sources["constraints.output_overhead_ms"] = "explicit" if output_raw is not None else "assumption"
+    if output_overhead is not None and output_overhead < 0:
+        raise DomainError("constraints.output_overhead_ms 不能为负数")
 
-    r_rest = _as_number(constraints.get("r_rest_kohm", 18), "constraints.r_rest_kohm")
-    r_press = _as_number(constraints.get("r_press_kohm", 2), "constraints.r_press_kohm")
-    r_ref = _as_number(constraints.get("r_ref_kohm", 10), "constraints.r_ref_kohm")
+    r_rest = _as_number(
+        pick(constraints, "r_rest_kohm", 18, "constraints.r_rest_kohm", missing="unconfirmed"),
+        "constraints.r_rest_kohm",
+    )
+    r_press = _as_number(
+        pick(constraints, "r_press_kohm", 2, "constraints.r_press_kohm", missing="unconfirmed"),
+        "constraints.r_press_kohm",
+    )
+    r_ref = _as_number(
+        pick(constraints, "r_ref_kohm", 10, "constraints.r_ref_kohm", missing="unconfirmed"),
+        "constraints.r_ref_kohm",
+    )
     if min(r_rest, r_press, r_ref) <= 0:
         raise DomainError("r_rest_kohm/r_press_kohm/r_ref_kohm 必须为正数")
     if r_press > r_rest:
         raise DomainError("r_press_kohm 应小于或等于 r_rest_kohm（按压使电阻下降）")
-    max_supply_ma = _as_number(constraints.get("max_supply_ma", 100), "constraints.max_supply_ma")
+    max_supply_ma = _as_number(
+        pick(constraints, "max_supply_ma", 100, "constraints.max_supply_ma", missing="assumption"),
+        "constraints.max_supply_ma",
+    )
     if max_supply_ma <= 0:
         raise DomainError("constraints.max_supply_ma 必须为正数")
 
-    require_evidence = str(constraints.get("require_evidence", "eda_validated"))
+    require_evidence = str(
+        pick(constraints, "require_evidence", "eda_validated",
+             "constraints.require_evidence", missing="assumption")
+    )
     if require_evidence not in {"none", "design_docs", "design_reviewed", "hardware_partial", "eda_validated"}:
         raise DomainError(f"constraints.require_evidence 不合法：{require_evidence!r}")
 
@@ -137,11 +243,13 @@ def load_requirement(path: str | Path) -> Requirement:
     board_max: tuple[float, float] | None
     if board_raw is None:
         board_max = None
+        sources["constraints.board_max_mm"] = "assumption"
     elif isinstance(board_raw, (list, tuple)) and len(board_raw) == 2:
         board_max = (
             _as_number(board_raw[0], "constraints.board_max_mm[0]"),
             _as_number(board_raw[1], "constraints.board_max_mm[1]"),
         )
+        sources["constraints.board_max_mm"] = "explicit"
         if min(board_max) <= 0:
             raise DomainError("constraints.board_max_mm 必须为正数")
     else:
@@ -149,6 +257,36 @@ def load_requirement(path: str | Path) -> Requirement:
     mechanical_hard = constraints.get("mechanical_hard", False)
     if not isinstance(mechanical_hard, bool):
         raise DomainError("constraints.mechanical_hard 必须是布尔值")
+
+    host_issues: list[str] = []
+    if profile is None:
+        host_issues.append(f"宿主 {board!r} 不在 config/hosts.yaml 的支持列表")
+    else:
+        if adc_bits > int(profile.get("adc_bits", adc_bits)):
+            host_issues.append(f"需求 {adc_bits} bit ADC 超过宿主 {board} 的 {profile.get('adc_bits')} bit")
+        if adc_vref > float(profile.get("adc_vref", adc_vref)) + 1e-9:
+            host_issues.append(
+                f"需求 ADC 参考 {adc_vref:g} V 超过宿主 {board} 的 {profile.get('adc_vref')} V"
+            )
+        if gpio_available > len(host_digital):
+            host_issues.append(
+                f"需求 {gpio_available} 个数字 GPIO 超过宿主 {board} 的 {len(host_digital)} 个"
+            )
+        if adc_channels > len(host_adc):
+            host_issues.append(
+                f"需求 {adc_channels} 路 ADC 超过宿主 {board} 的 {len(host_adc)} 路"
+            )
+        if adc_pin not in host_adc:
+            host_issues.append(f"ADC 引脚 {adc_pin} 不在宿主 {board} 的 ADC 引脚列表")
+        if not profile.get("plannable", True):
+            host_issues.append(f"宿主 {board} 只有能力模型，不能生成 DesignPlan")
+
+    unconfirmed = tuple(sorted(k for k, v in sources.items() if v == "unconfirmed"))
+    host_valid = not host_issues and not any(
+        name in {"host.supply_v", "host.logic_v", "host.adc_bits", "host.adc_vref",
+                 "host.gpio_available", "host.adc_channels"} and src == "unconfirmed"
+        for name, src in sources.items()
+    )
 
     raw_priorities = raw.get("priorities") or {}
     if not isinstance(raw_priorities, dict):
@@ -171,7 +309,7 @@ def load_requirement(path: str | Path) -> Requirement:
         rows=rows,
         cols=cols,
         pitch_mm=pitch,
-        host_board=str(host.get("board", "unknown")).strip(),
+        host_board=board,
         supply_v=supply,
         logic_v=logic,
         adc_bits=adc_bits,
@@ -188,5 +326,11 @@ def load_requirement(path: str | Path) -> Requirement:
         require_evidence=require_evidence,
         board_max_mm=board_max,
         mechanical_hard=mechanical_hard,
+        output_overhead_ms=output_overhead,
+        adc_pin=adc_pin,
+        host_valid=host_valid,
+        host_issues=tuple(host_issues),
+        parameter_sources=sources,
+        unconfirmed=unconfirmed,
         priorities=priorities,
     )

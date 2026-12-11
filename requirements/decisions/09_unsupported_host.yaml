@@ -1,0 +1,31 @@
+name: d09-unsupported-host
+title: 4×4 需求但宿主型号不在支持库
+array:
+  rows: 4
+  cols: 4
+  pitch_mm: 20
+host:
+  board: esp32s3
+  supply_v: 3.3
+  logic_v: 3.3
+  adc_bits: 12
+  adc_vref: 3.3
+  gpio_available: 12
+  adc_channels: 8
+constraints:
+  max_cost_cny: 40
+  min_fps: 20
+  settle_us: 250
+  output_overhead_ms: 4
+  max_supply_ma: 100
+  board_max_mm: [45, 30]
+  r_rest_kohm: 18
+  r_press_kohm: 2
+  r_ref_kohm: 10
+  require_evidence: eda_validated
+priorities:
+  cost: 0.30
+  performance: 0.25
+  gpio: 0.15
+  simplicity: 0.15
+  evidence: 0.15

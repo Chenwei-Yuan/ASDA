@@ -77,7 +77,11 @@ def test_16x16_expand_selects_banked(engine):
     calc = result.selected.calculations
     assert calc.row_banks == 2 and calc.col_banks == 2
     assert calc.mux_count == 4
-    assert calc.gpio_needed == 9
+    assert calc.gpio_needed == 11
+    assert calc.digital_gpio_needed == 10
+    assert calc.adc_needed == 1
+    assert calc.gpio_breakdown["address"] == 6
+    assert calc.gpio_breakdown["inh"] == 4
     assert calc.connector_count == 4
     assert calc.levels == 1
     assert 10.0 < calc.max_fps < 11.0

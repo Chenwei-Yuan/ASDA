@@ -12,6 +12,7 @@ from .agent import spec_from_text
 from .backend import RunResult
 from .domain.decision import DecisionEngine
 from .domain.knowledge import DomainError, KnowledgeBase
+from .domain.pipeline import build_plan_from_decision
 from .domain.requirements import load_requirement
 from .execution import NativeCliBackend
 from .lceda import LcedaBackend, new_run_dir, retain_input, write_json
@@ -29,6 +30,8 @@ def _resolve_backend_name(args) -> str:
     """显式 --backend 优先；需要真实 EDA 时默认 native_cli，否则保持离线 mock。"""
     if getattr(args, "backend", None):
         return args.backend
+    if getattr(args, "command", None) == "decide-run":
+        return "native_cli"
     return "native_cli" if getattr(args, "pcb", False) or getattr(args, "reopen", False) else "mock"
 
 
@@ -212,38 +215,58 @@ def cmd_verify(args) -> int:
     return 0
 
 
+def _decision_artifacts(result, requirement, out: Path) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "decision.json").write_text(
+        json.dumps(result.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+
+def _spec_cross_check(path: str | Path, requirement, result) -> dict:
+    """对用户提供的旧 spec 做交叉核对，不作为 DesignPlan 的来源。"""
+    spec = load_spec(path)
+    calc = result.selected.calculations if result.selected else None
+    checks = {
+        "rows": spec.rows == requirement.rows,
+        "cols": spec.cols == requirement.cols,
+        "r_ref_kohm": abs(spec.array.r_ref_kohm - requirement.r_ref_kohm) < 1e-9,
+        "host_board": spec.host.board == requirement.host_board,
+        "supply_v": abs(spec.host.supply_v - requirement.supply_v) < 1e-9,
+        "adc_pin": spec.host.adc_pin == requirement.adc_pin,
+        "mux_count": bool(calc and spec.mux_count == calc.mux_count),
+        "connector_count": bool(calc and spec.connector_count == calc.connector_count),
+    }
+    return {"ok": all(checks.values()), "spec": str(path), "checks": checks}
+
+
 def cmd_decide(args) -> int:
     requirement = load_requirement(args.requirements)
     knowledge = KnowledgeBase.load(args.knowledge)
     result = DecisionEngine(knowledge).evaluate(requirement)
-    out = Path(args.out) if args.out else Path("build") / "v040" / "decisions" / requirement.name
-    out.mkdir(parents=True, exist_ok=True)
-    payload = result.to_dict()
+    out = Path(args.out) if args.out else Path("build") / "v041" / "decisions" / requirement.name
+    _decision_artifacts(result, requirement, out)
 
+    consistent = result.status == "selected"
+    payload = result.to_dict()
     if args.spec:
-        spec = load_spec(args.spec)
-        plan = build_plan(spec, config_dir=args.config)
-        (out / "plan.json").write_text(
-            json.dumps(plan.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
-        )
-        selected = result.selected
-        calc = selected.calculations if selected else None
-        consistent = bool(
-            calc
-            and spec.rows == requirement.rows
-            and spec.cols == requirement.cols
-            and spec.mux_count == calc.mux_count
-            and spec.connector_count == calc.connector_count
-        )
-        payload["plan_consistency"] = {
-            "ok": consistent,
-            "spec": str(args.spec),
-            "plan_mux_count": spec.mux_count,
-            "decision_mux_count": calc.mux_count if calc else None,
-            "plan_connector_count": spec.connector_count,
-            "decision_connector_count": calc.connector_count if calc else None,
-        }
-        print(f"DesignPlan：{out / 'plan.json'}（一致性 {consistent}）")
+        if result.status == "selected":
+            plan, consistency = build_plan_from_decision(result, requirement, args.config)
+            (out / "plan.json").write_text(
+                json.dumps(plan.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            payload["plan_consistency"] = consistency.to_dict()
+            payload["plan_consistency"]["decision_plan_ok"] = consistency.ok
+            payload["spec_cross_check"] = _spec_cross_check(args.spec, requirement, result)
+            consistent = consistency.ok and payload["spec_cross_check"]["ok"]
+            payload["plan_consistency"]["ok"] = consistent
+            print(f"DesignPlan（决策驱动）：{out / 'plan.json'}（一致性 {consistent}）")
+        else:
+            consistent = False
+            payload["plan_consistency"] = {
+                "ok": False,
+                "reason": f"决策状态 {result.status}，未生成 DesignPlan",
+            }
+            print(f"未生成 DesignPlan：决策状态 {result.status}")
 
     (out / "decision.json").write_text(
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -257,7 +280,50 @@ def cmd_decide(args) -> int:
         for line in result.blocking_reasons:
             print(f"  - {line}")
     print(f"决策证据：{out / 'decision.json'}")
-    return 0 if result.status == "selected" else 1
+    return 0 if result.status == "selected" and consistent else 1
+
+
+def cmd_decide_run(args) -> int:
+    args.backend = _resolve_backend_name(args)
+    requirement = load_requirement(args.requirements)
+    knowledge = KnowledgeBase.load(args.knowledge)
+    result = DecisionEngine(knowledge).evaluate(requirement)
+    out = Path(args.out) if args.out else Path("build") / "v041" / "runs" / requirement.name
+    _decision_artifacts(result, requirement, out)
+    print(f"决策：{result.status}，选择 {result.selected_topology or '无'}")
+    for line in result.explanation:
+        print(f"  - {line}")
+    if result.blocking_reasons:
+        print("阻塞原因：")
+        for line in result.blocking_reasons:
+            print(f"  - {line}")
+
+    if result.status != "selected":
+        print("BLOCKED：决策未选中候选，拒绝进入真实 EDA。", file=sys.stderr)
+        return 3
+
+    plan, consistency = build_plan_from_decision(result, requirement, args.config)
+    (out / "plan.json").write_text(
+        json.dumps(plan.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    (out / "plan_consistency.json").write_text(
+        json.dumps(consistency.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    print(f"DesignPlan（决策驱动）：{out / 'plan.json'}（一致性 {consistency.ok}）")
+    if not consistency.ok:
+        for item in consistency.checks:
+            if not item["ok"]:
+                print(
+                    f"  - {item['name']}: 期望 {item['expected']}，实际 {item['actual']}",
+                    file=sys.stderr,
+                )
+        print("FAIL：决策与 DesignPlan 不一致，拒绝进入真实 EDA。", file=sys.stderr)
+        return 4
+
+    backend = _backend(args)
+    run_result = backend.run(plan, Path(args.project_dir) if args.project_dir else None)
+    _print_result(run_result)
+    return 0 if _reopen_generated(args, backend, plan, run_result) else 1
 
 
 def cmd_knowledge(args) -> int:
@@ -334,6 +400,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", default=None, help="决策证据目录")
     p.set_defaults(func=cmd_decide)
 
+    p = sub.add_parser("decide-run", help="决策直接驱动 DesignPlan 与真实 EDA")
+    p.add_argument("--requirements", required=True, help="需求 YAML")
+    p.add_argument("--knowledge", default=None, help="领域知识 YAML")
+    p.add_argument("--backend", choices=["mock", "lceda", "native_cli", "eprj3"], default=None,
+                   help="缺省 native_cli；不允许在 blocked/conditional 时静默执行")
+    p.add_argument("--config", default=None)
+    p.add_argument("--out", default=None, help="决策与运行证据根目录")
+    p.add_argument("--project-dir", default=None)
+    p.add_argument("--cli", default=None)
+    p.add_argument("--headless", action="store_true")
+    p.add_argument("--pcb", action="store_true")
+    p.add_argument("--route", action="store_true")
+    p.add_argument("--reopen", action="store_true")
+    p.set_defaults(func=cmd_decide_run)
+
     p = sub.add_parser("knowledge", help="输出领域知识库摘要")
     p.add_argument("--knowledge", default=None)
     p.add_argument("--json-out", default=None)
@@ -357,7 +438,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if getattr(args, "command", None) in {"run", "run-all"}:
+    if getattr(args, "command", None) in {"run", "run-all", "decide-run"}:
         # 先解析默认后端，再做 --pcb/--reopen 校验；否则未显式 --backend 会被误判为 mock。
         args.backend = _resolve_backend_name(args)
     if getattr(args, "reopen", False) and args.backend not in {"lceda", "native_cli", "eprj3"}:

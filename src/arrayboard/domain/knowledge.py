@@ -72,6 +72,10 @@ class Topology:
     evidence_level: str
     evidence_note: str
     family: str
+    model: str
+    model_implemented: bool
+    supported_hosts: tuple[str, ...]
+    parameter_notes: tuple[str, ...]
     channels_per_mux: int
     max_rows: int
     max_cols: int
@@ -99,6 +103,8 @@ class Topology:
         data = asdict(self)
         data["source_refs"] = list(self.source_refs)
         data["limitations"] = list(self.limitations)
+        data["supported_hosts"] = list(self.supported_hosts)
+        data["parameter_notes"] = list(self.parameter_notes)
         data["evidence_rank"] = self.evidence_rank
         return data
 
@@ -198,6 +204,12 @@ class KnowledgeBase:
                 evidence_level=str(item.get("evidence_level", "design_docs")),
                 evidence_note=str(item.get("evidence_note", "")),
                 family=str(item.get("family", "")),
+                model=str(item.get("model", "divider_cd4051" if status == "supported" else "not_implemented")),
+                model_implemented=bool(item.get(
+                    "model_implemented", status == "supported"
+                )),
+                supported_hosts=tuple(str(x) for x in (item.get("supported_hosts") or (["nano"] if status == "supported" else []))),
+                parameter_notes=tuple(str(x) for x in (item.get("parameter_notes") or [])),
                 channels_per_mux=int(item["channels_per_mux"]),
                 max_rows=int(item["max_rows"]),
                 max_cols=int(item["max_cols"]),
@@ -253,6 +265,9 @@ class KnowledgeBase:
                 topology_id: {
                     "status": topology.status,
                     "evidence_level": topology.evidence_level,
+                    "model": topology.model,
+                    "model_implemented": topology.model_implemented,
+                    "supported_hosts": list(topology.supported_hosts),
                     "display": topology.display,
                 }
                 for topology_id, topology in self.topologies.items()

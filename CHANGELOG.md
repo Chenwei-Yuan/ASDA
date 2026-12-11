@@ -2,6 +2,17 @@
 
 本项目遵循语义化版本。日期为对应版本的开发完成日期；仓库提交时间以 Git 记录为准。
 
+## 2026-12-11 — V0.4.1 领域计算修复与决策执行闭环
+
+- 修正 GPIO 统计：16×16 为 6 地址 + 4 INH = 10 数字 GPIO，另 1 ADC，合计 11 信号；4×16 / 16×8 为 8 数字 + 1 ADC = 9。`gpio_available` 明确只统计数字 GPIO，ADC 另行校验。
+- 修正灵敏度单位：`V/Ω → mV/kΩ` 改为 ×1e6；4×4 静息灵敏度 62.65173467 mV/kΩ、12.8311 codes/kΩ；新增解析导数与数值差分交叉测试。
+- 新增需求输入有限性/正数/物理合法性检查；0 预算、负建立时间、NaN、0 参考电阻均拒绝。
+- 新增 `conditional`、`needs_confirmation`、`not_implemented` 状态；预算跨上限不再 `selected`，缺失 Rrest/Rpress/Rref 不生成电气数值，CD4067/TIA 不参与选择。
+- 新增 `domain/pipeline.py`：选定拓扑与有效需求作为 DesignPlan 唯一输入，校验宿主、GPIO、ADC、供电、Rref、连接器、板框；旧 spec 仅交叉核对，不一致返回失败。
+- 新增 `decide-run`：blocked/conditional/needs_confirmation 在进入 EDA 前退出；4×4 真实 `native_cli` 闭环 17/17 网、215 走线 / 20 过孔、DRC 0、独立重开一致，60.7 s。
+- 新增 07–11 需求案例与 13 项反例/边界测试；离线回归 86 passed（原 73 + 新增 13）。
+- 版本升至 0.4.1；保留 `native_cli` 默认后端、EPRJ3 实验后端和 V0.3.0 冻结基线。
+
 ## 2026-12-11 — V0.4.0 阵列领域决策引擎
 
 - 冻结 V0.3.0 基线（tag `v0.3.0-baseline`）：`native_cli` 默认真实后端、eprj3 实验后端、离线 solver 局部候选。

@@ -5,7 +5,7 @@ array:
   cols: 16
   pitch_mm: 20
 host:
-  board: custom
+  board: nano
   supply_v: 5
   logic_v: 5
   adc_bits: 10
@@ -16,6 +16,7 @@ constraints:
   max_cost_cny: 80
   min_fps: 10
   settle_us: 250
+  output_overhead_ms: 4
   r_rest_kohm: 18
   r_press_kohm: 2
   r_ref_kohm: 10

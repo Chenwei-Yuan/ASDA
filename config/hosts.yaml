@@ -8,6 +8,10 @@ hosts:
   nano:
     display: Arduino Nano V3
     supply_v: 5
+    logic_v: 5
+    adc_bits: 10
+    adc_vref: 5
+    plannable: true
     adc_pins: [A0, A1, A2, A3, A4, A5, A6, A7]
     digital_pins:
       [D2, D3, D4, D5, D6, D7, D8, D9, D10, D11, D12, D13]

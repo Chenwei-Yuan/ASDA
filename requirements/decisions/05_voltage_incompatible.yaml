@@ -1,21 +1,22 @@
 name: d05-voltage-incompatible
-title: 8×8 但宿主为 3.3 V，与 5 V CD4051 不兼容
+title: 8×8 但宿主为 Nano 引脚兼容的 3.3 V 系统，与 5 V CD4051 方案不兼容
 array:
   rows: 8
   cols: 8
   pitch_mm: 20
 host:
-  board: stm32g431
+  board: nano
   supply_v: 3.3
   logic_v: 3.3
-  adc_bits: 12
+  adc_bits: 10
   adc_vref: 3.3
-  gpio_available: 14
+  gpio_available: 12
   adc_channels: 8
 constraints:
   max_cost_cny: 100
   min_fps: 30
   settle_us: 250
+  output_overhead_ms: 4
   r_rest_kohm: 18
   r_press_kohm: 2
   r_ref_kohm: 10

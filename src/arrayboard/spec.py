@@ -21,6 +21,7 @@ class ArraySpec:
     cols: int
     pitch_mm: float
     connector: str
+    r_ref_kohm: float = 10.0
 
 
 @dataclass(frozen=True)
@@ -153,6 +154,9 @@ def load_spec(path: str | Path) -> DesignSpec:
         raise SpecError(
             f"v1 只支持 connector: header-1x8 / header-1x8-female，当前为 {connector!r}"
         )
+    r_ref = _as_float(array_raw.get("r_ref_kohm", 10), "array.r_ref_kohm")
+    if not (0.1 <= r_ref <= 1000):
+        raise SpecError(f"array.r_ref_kohm 必须在 0.1–1000 kΩ 之间，当前为 {r_ref}")
 
     for data in (raw, array_raw):
         if data.get("mux", "cd4051") != "cd4051":
@@ -188,7 +192,7 @@ def load_spec(path: str | Path) -> DesignSpec:
         name=name,
         title=title,
         description=description,
-        array=ArraySpec(rows=rows, cols=cols, pitch_mm=pitch, connector=connector),
+        array=ArraySpec(rows=rows, cols=cols, pitch_mm=pitch, connector=connector, r_ref_kohm=r_ref),
         host=HostSpec(board=board, supply_v=supply, adc_pin=adc_pin),
         board=BoardSpec(width_mm=width, height_mm=height, layers=layers),
         source_path=str(path),

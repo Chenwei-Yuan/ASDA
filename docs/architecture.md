@@ -1,4 +1,4 @@
-# 阵列板 Copilot V0.4.0 架构
+# 阵列板 Copilot V0.4.1 架构
 
 ```text
 YAML → 规格校验 → 电气规划 → 真实器件匹配 → EDA 原理图
@@ -86,19 +86,20 @@ PowerShell 7 从 EDA CLI 的原始标准输出文件按 UTF-8 读取 JSON。调�
 
 保存后的时序坑：`pcb_Document.save()` 返回时 PCB 页签仍激活，`dmt_Project.getCurrentProjectInfo()` 会短暂（实测超过 28 s）返回空。布线阶段因此不读项目树，改用激活 PCB 的 `getCurrentPcbInfo()` 确认身份，必要时重新 `openDocument/activateDocument/waitForDocumentReady`。
 
-## V0.4.0 阵列领域决策层
+## V0.4.1 阵列领域决策层
 
 ```text
-需求 YAML → domain.requirements（事实/硬约束/优先级）
-         → domain.electrical（bank/GPIO/分压/ADC/帧预算/电流/机械占位）
-         → domain.decision（候选过滤 + 确定性评分 + 理由/阻塞）
-         → decision.json
-         ↘ --spec → 现有 planner.build_plan → plan.json → 一致性检查
+需求 YAML → domain.requirements（显式/默认/宿主能力/待确认来源）
+         → domain.electrical（bank/数字 GPIO/ADC/分压/灵敏度/扫描与输出帧率/电流/机械占位）
+         → domain.decision（硬约束 + conditional/needs_confirmation/not_implemented）
+         → domain.pipeline（选中拓扑与有效需求 → 唯一 DesignPlan）
+         → plan_consistency.json → native_cli / 真实 EDA
 ```
 
-- `domain/knowledge.py` 只提供分层事实和拓扑参数；不选择方案。
-- `domain/electrical.py` 产生所有数值，模型不代填。
-- `domain/decision.py` 只允许 `status: supported` 且证据达标的拓扑进入选择；`candidate_only` 始终保留为待验证选项。
+- `domain/knowledge.py` 只提供分层事实和拓扑参数；`model_implemented=false` 的拓扑不计算、不选择。
+- `domain/electrical.py` 产生所有数值，模型不代填；`gpio_available` 只统计数字 GPIO，ADC 单独校验；灵敏度单位固定 mV/kΩ（V/Ω ×1e6）。
+- `domain/decision.py` 只有 `selected` 可进入工程；预算跨上限为 `conditional`，关键参数缺失为 `needs_confirmation`，未知宿主为 `blocked`。
+- `domain/pipeline.py` 是单一可信设计数据源：Rref、宿主、供电、ADC、连接器、板框从需求传入 DesignPlan；旧 spec 只做交叉核对，不一致即失败。
 - 公开仓库只带脱敏 `config/domain/array_knowledge.yaml`；私有实验知识通过 `ASDA_DOMAIN_KNOWLEDGE` 或 `--knowledge` 加载。
 - 真实执行仍走 V0.3.0 的 `ExecutionBackend`：`native_cli` 默认，`eprj3` 实验性；领域决策不直接生成走线。
 

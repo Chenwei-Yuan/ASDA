@@ -92,6 +92,13 @@ topologies:
     evidence_level: eda_validated
     evidence_note: ASDA 4×4/8×8 EDA 通过；实物仅历史小样，整片未在本仓库闭环。
     family: cd4051
+    model: divider_cd4051
+    model_implemented: true
+    supported_hosts: [nano]
+    parameter_notes:
+      - Ron≈125 Ω 为 CD4051B 5 V/25 °C 资料典型量级，未在本项目实测；分压计算按两颗开关各 125 Ω 计。
+      - 250 µs 为设计起始建立时间，不是 CD4051B 保证值；需按实际 Rref/线缆电容实测。
+      - 5 V 逻辑限制只针对本 Nano 5 V 方案；CD4051B 在 3.3 V 供电下的可用性需另按数据手册与电平条件验证。
     channels_per_mux: 8
     max_rows: 8
     max_cols: 8
@@ -120,6 +127,12 @@ topologies:
     evidence_level: eda_validated
     evidence_note: ASDA 16×16 EDA 通过；实物未在本仓库验证。
     family: cd4051
+    model: divider_cd4051_banked
+    model_implemented: true
+    supported_hosts: [nano]
+    parameter_notes:
+      - 每个 bank 使用独立 INH；16×16 为 4 颗 mux、4 个 INH、6 个共享地址、1 个 ADC。
+      - Ron/建立时间假设同单级 CD4051；5 V 逻辑限制只针对本 Nano 方案。
     channels_per_mux: 8
     max_rows: 16
     max_cols: 16
@@ -148,6 +161,11 @@ topologies:
     evidence_level: design_docs
     evidence_note: 仅器件资料与公开架构说明；未进入 ASDA DesignPlan，未实物验收。
     family: cd4067
+    model: not_implemented
+    model_implemented: false
+    supported_hosts: []
+    parameter_notes:
+      - 尚未实现 CD4067 专用计算模型；不输出分压/GPIO/帧率数值，不参与正式选择。
     channels_per_mux: 16
     max_rows: 16
     max_cols: 16
@@ -176,6 +194,11 @@ topologies:
     evidence_level: design_docs
     evidence_note: 仅器件资料与公开架构说明；无 ASDA EDA 或实物证据。
     family: advanced_tia
+    model: not_implemented
+    model_implemented: false
+    supported_hosts: []
+    parameter_notes:
+      - TIA 输出 Vi 与分压公式不同；未实现专用模型前不计算、不参与选择。
     channels_per_mux: 16
     max_rows: 16
     max_cols: 16

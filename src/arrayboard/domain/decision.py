@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from .electrical import ElectricalResult, calculate
+from .electrical import SUPPORTED_R_REF_KOHM, ElectricalResult, calculate
 from .knowledge import EVIDENCE_RANK, DomainError, KnowledgeBase, Topology
 from .requirements import Requirement
 
@@ -14,7 +14,7 @@ from .requirements import Requirement
 class CandidateDecision:
     topology_id: str
     display: str
-    status: str  # eligible | excluded | candidate_only
+    status: str  # eligible | conditional | excluded | not_implemented | needs_confirmation
     score: float | None
     reasons: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -42,7 +42,7 @@ class CandidateDecision:
 @dataclass
 class DecisionResult:
     requirement: Requirement
-    status: str  # selected | blocked
+    status: str  # selected | conditional | blocked | needs_confirmation
     selected_topology: str | None
     candidates: list[CandidateDecision]
     explanation: list[str]
@@ -102,42 +102,109 @@ class DecisionEngine:
         self.knowledge = knowledge or KnowledgeBase.load()
 
     def evaluate(self, req: Requirement) -> DecisionResult:
+        if req.unconfirmed:
+            candidates = [
+                CandidateDecision(
+                    topology_id=topology.id,
+                    display=topology.display,
+                    status="needs_confirmation",
+                    score=None,
+                    reasons=[f"关键参数未确认：{', '.join(req.unconfirmed)}"],
+                    calculations=None,
+                    evidence_level=topology.evidence_level,
+                    evidence_note=topology.evidence_note,
+                    limitations=list(topology.limitations),
+                )
+                for topology in self.knowledge.topologies.values()
+            ]
+            missing = "、".join(req.unconfirmed)
+            return DecisionResult(
+                requirement=req,
+                status="needs_confirmation",
+                selected_topology=None,
+                candidates=candidates,
+                explanation=[f"关键参数缺失：{missing}；不生成电气数值，也不进入 DesignPlan。"],
+                blocking_reasons=[f"待确认参数：{missing}"],
+                score_weights=dict(req.priorities),
+                knowledge_version=self.knowledge.updated,
+            )
+
         required_rank = -1 if req.require_evidence == "none" else EVIDENCE_RANK.get(req.require_evidence, 3)
+        if not any(abs(req.r_ref_kohm - value) < 1e-9 for value in SUPPORTED_R_REF_KOHM):
+            reason = (
+                f"器件库只支持 Rref={SUPPORTED_R_REF_KOHM} kΩ，"
+                f"需求为 {req.r_ref_kohm:g} kΩ；不计算、不进入 DesignPlan"
+            )
+            candidates = [
+                CandidateDecision(
+                    topology_id=topology.id,
+                    display=topology.display,
+                    status="excluded",
+                    score=None,
+                    reasons=[reason],
+                    calculations=None,
+                    evidence_level=topology.evidence_level,
+                    evidence_note=topology.evidence_note,
+                    limitations=list(topology.limitations),
+                )
+                for topology in self.knowledge.topologies.values()
+            ]
+            return DecisionResult(
+                requirement=req,
+                status="blocked",
+                selected_topology=None,
+                candidates=candidates,
+                explanation=["参考电阻不在已登记器件库范围内，拒绝生成误导性工程。"],
+                blocking_reasons=[reason],
+                score_weights=dict(req.priorities),
+                knowledge_version=self.knowledge.updated,
+            )
+
         decisions: list[CandidateDecision] = []
 
         for topology in self.knowledge.topologies.values():
-            calc = calculate(topology, req)
             reasons: list[str] = []
-            warnings = list(calc.warnings)
+            calc = None
 
-            if topology.status == "candidate_only":
-                status = "candidate_only"
+            if not req.host_valid:
+                status = "excluded"
+                reasons.extend(req.host_issues or ("宿主能力不满足",))
+            elif topology.supported_hosts and req.host_board not in topology.supported_hosts:
+                status = "excluded"
                 reasons.append(
-                    f"资料等级 {topology.evidence_level}，低于本轮可选门槛；"
-                    "只保留为待验证选项，不参与选择"
+                    f"拓扑支持宿主 {', '.join(topology.supported_hosts)}，需求为 {req.host_board}"
+                )
+            elif not topology.model_implemented:
+                status = "not_implemented"
+                reasons.append(
+                    f"{topology.model} 专用计算模型未实现；不输出电气计算结果，不参与选择"
                 )
             else:
-                status = "eligible"
-                for key, item in calc.checks.items():
-                    if item.get("hard", True) and not item.get("ok", False):
-                        status = "excluded"
-                        reasons.append(str(item.get("message", key)))
-                if topology.evidence_rank < required_rank:
+                calc = calculate(topology, req)
+                reasons.extend(calc.conditional_reasons)
+                hard = calc.hard_failures
+                reasons.extend(hard)
+                if hard:
+                    status = "excluded"
+                elif calc.conditional_reasons:
+                    status = "conditional"
+                elif topology.evidence_rank < required_rank:
                     status = "excluded"
                     reasons.append(
                         f"证据等级 {topology.evidence_level} 低于需求要求的 {req.require_evidence}"
                     )
-                if status == "eligible" and not reasons:
+                else:
+                    status = "eligible"
                     reasons.append("硬约束通过")
 
-            score = _score(calc, topology, req) if status == "eligible" else None
+            score = _score(calc, topology, req) if status == "eligible" and calc else None
             decisions.append(CandidateDecision(
                 topology_id=topology.id,
                 display=topology.display,
                 status=status,
                 score=score,
                 reasons=reasons,
-                warnings=warnings,
+                warnings=list(calc.warnings) if calc else [],
                 calculations=calc,
                 evidence_level=topology.evidence_level,
                 evidence_note=topology.evidence_note,
@@ -147,12 +214,22 @@ class DecisionEngine:
         eligible = [c for c in decisions if c.status == "eligible"]
         eligible.sort(key=lambda c: (-(c.score or 0), c.calculations.cost_mid_cny, c.topology_id))
         selected = eligible[0] if eligible else None
+        conditional = [c for c in decisions if c.status == "conditional"]
 
         if selected:
             status = "selected"
             selected_topology = selected.topology_id
             blocking_reasons: list[str] = []
             explanation = self._explain_selected(req, selected, decisions)
+        elif conditional:
+            status = "conditional"
+            selected_topology = None
+            blocking_reasons = [
+                f"{c.topology_id}: {reason}"
+                for c in conditional
+                for reason in c.reasons
+            ] + ["没有候选完全满足硬约束；需确认预算/参数后才能进入真实 EDA。"]
+            explanation = ["存在硬约束基本可行、但预算跨上限的候选，已标为 conditional，未选择。"]
         else:
             status = "blocked"
             selected_topology = None
@@ -180,18 +257,28 @@ class DecisionEngine:
             f"容量：{req.rows}×{req.cols} = {req.crosspoints} 交叉点；"
             f"{calc.row_banks}+{calc.col_banks} 个 bank，{calc.mux_count} 颗 mux，"
             f"{calc.levels} 级模拟复用，{calc.connector_count} 个接口连接器。",
-            f"GPIO：{calc.gpio_needed} 个（地址 {calc.gpio_breakdown['address']}、"
-            f"使能 {calc.gpio_breakdown['enable']}、ADC {calc.gpio_breakdown['adc']}），"
-            f"可用 {req.gpio_available}。",
+            f"GPIO：数字 {calc.digital_gpio_needed} 个（地址 {calc.gpio_breakdown['address']}、"
+            f"INH {calc.gpio_breakdown['inh']}），ADC {calc.adc_needed} 路，"
+            f"合计 {calc.gpio_needed} 个信号引脚；可用数字 {req.gpio_available}、ADC {req.adc_channels}。",
             f"分压：{calc.adc_low_v:.3f}–{calc.adc_high_v:.3f} V，"
             f"量程余量 {calc.adc_headroom_v * 1000:.1f} mV；"
-            f"静息灵敏度 {calc.sensitivity_mv_per_kohm_rest:.3f} mV/kΩ。",
+            f"静息灵敏度 {calc.sensitivity_mv_per_kohm_rest:.3f} mV/kΩ"
+            f"（{calc.sensitivity_codes_per_kohm_rest:.3f} codes/kΩ）。",
             f"时间：{calc.settle_us:g} µs 建立 + {calc.adc_conversion_us:g} µs ADC + "
-            f"{calc.overhead_us:g} µs 开销，单帧 {calc.frame_time_ms:.2f} ms，"
-            f"上限 {calc.max_fps:.1f} FPS。",
+            f"{calc.overhead_us:g} µs 开销，单次扫描 {calc.frame_time_ms:.2f} ms，"
+            f"扫描上限 {calc.scan_fps:.1f} FPS。",
         ]
+        if calc.output_fps is None:
+            lines.append("完整数据输出帧率未建模：串口/USB 开销待实测，不以扫描上限冒充输出帧率。")
+        else:
+            lines.append(
+                f"完整输出：+{calc.output_overhead_ms:g} ms/帧，"
+                f"{calc.output_fps:.1f} FPS。"
+            )
         if req.min_fps is not None:
-            lines.append(f"性能：需求 ≥{req.min_fps:g} FPS，预算 {calc.max_fps:.1f} FPS。")
+            lines.append(
+                f"性能：需求 ≥{req.min_fps:g} FPS；扫描上限 {calc.scan_fps:.1f} FPS。"
+            )
         lines.append(f"成本：估算 ¥{calc.cost_low_cny:g}–{calc.cost_high_cny:g}（{calc.cost_status}）。")
         if calc.board_area_mm2 is None:
             lines.append(f"机械：电极中心距 {req.pitch_mm:g} mm；未提供板框上限，仅记录器件占位。")
@@ -205,22 +292,22 @@ class DecisionEngine:
 
         rejected = [c for c in decisions if c.topology_id != selected.topology_id]
         for candidate in rejected:
-            if candidate.status == "candidate_only":
-                lines.append(f"未选 {candidate.topology_id}：{candidate.reasons[0]}。")
-            elif candidate.status == "excluded" and candidate.reasons:
-                lines.append(f"排除 {candidate.topology_id}：{candidate.reasons[0]}。")
+            if candidate.status in {"not_implemented", "conditional", "excluded"} and candidate.reasons:
+                label = {
+                    "not_implemented": "未实现",
+                    "conditional": "待确认",
+                    "excluded": "排除",
+                }[candidate.status]
+                lines.append(f"{label} {candidate.topology_id}：{candidate.reasons[0]}。")
         return lines
 
     def _blocking_reasons(self, req: Requirement, decisions: list[CandidateDecision]) -> list[str]:
         reasons: list[str] = []
         for candidate in decisions:
-            if candidate.status == "candidate_only":
-                reasons.append(
-                    f"{candidate.topology_id} 只有 {candidate.evidence_level} 资料，"
-                    "未达到可选证据门槛"
-                )
+            if candidate.status == "not_implemented":
+                reasons.append(f"{candidate.topology_id}：{candidate.reasons[0]}")
                 continue
-            if candidate.status == "excluded":
+            if candidate.status in {"excluded", "conditional"}:
                 reasons.extend(f"{candidate.topology_id}: {reason}" for reason in candidate.reasons)
         if not reasons:
             reasons.append("没有候选拓扑完成硬约束计算")
