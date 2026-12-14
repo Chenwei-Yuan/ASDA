@@ -1,0 +1,25 @@
+# provider 模板：OpenAI 兼容端点（示例，不含任何密钥值）
+#
+# 用法（仅在用户明确授权后）：
+#   1. 复制为 llm_openai_<模型>.yaml；
+#   2. 把 api_key_env 指向一个环境变量名，密钥只放环境变量，不写入仓库/聊天/命令历史；
+#   3. 填好 price（按实际合同单价，单位：元/百万 token）；
+#   4. budget_yuan 给出上限，allow_paid 改为 true；
+#   5. 先跑一次不带 --i-know-this-costs-money 的命令，确认 llm_preflight.json 全部 ok；
+#   6. 再按 experiments/llm_v060/README.md 的真实实验命令执行。
+#
+# 本文件保持 allow_paid: false，误用时会被门禁拦下，不会产生费用。
+
+provider: openai
+model: gpt-4o-mini              # 换成实际要评估的模型名
+base_url: https://api.openai.com/v1
+api_key_env: OPENAI_API_KEY
+timeout_s: 60
+max_output_tokens: 1024
+temperature: 0
+budget_yuan: 0                  # 授权时必须给出正数上限
+allow_paid: false               # 授权后才可改 true
+max_retries: 1
+price:
+  input_per_million_cny: 0      # 按实际合同单价填写
+  output_per_million_cny: 0

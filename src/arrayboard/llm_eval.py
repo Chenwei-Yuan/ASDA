@@ -22,6 +22,7 @@ import yaml
 
 from .agent import SYSTEM_PROMPT_REQUIREMENT, parse_requirement_rules
 from .domain.decision import DecisionEngine
+from .domain.guard import array_size_conflict, find_array_sizes
 from .domain.knowledge import DomainError, KnowledgeBase
 from .domain.pipeline import build_plan_from_decision
 from .domain.requirements import Requirement, requirement_from_mapping
@@ -198,11 +199,16 @@ def _decision_and_plan(
     config_dir: Path,
     fallback_outcome: str = OUTCOME_PARSE_ERROR,
     pending_fields: tuple[str, ...] | list[str] = (),
+    forced_block: str | None = None,
+    case_text: str = "",
 ) -> tuple[Requirement | None, str, str | None, bool, list[str], str | None, str]:
     """返回 requirement/status/topology/plan_ok/reasons/error/outcome。
 
     ``fallback_outcome`` 只用于 raw 为空：调用方据此把网络错误、预算耗尽、
     门禁拒绝和解析失败区分开，绝不把失败算成语义阻断。
+
+    ``forced_block`` 是文本层冲突检测给出的阻断理由。它优先于决策引擎：
+    即使模型或规则把冲突需求解析成了单一规模，也照样阻断，避免错误放行。
     """
     if raw is None:
         return None, fallback_outcome, None, False, [], "raw 为空", fallback_outcome
@@ -216,7 +222,34 @@ def _decision_and_plan(
             raw, source=source, pending_fields=pending_fields
         )
     except DomainError as exc:
+        # 模型/规则没给 array，或给了 array 但 rows/cols 为 None，而需求文本本身
+        # 也没说阵列规模——这是“缺关键信息”，不是模型输出非法。
+        # 真实实测：qwen3.8-flash / deepseek-v4.1-flash 在 C16 直接省略 array，
+        # kimi-k2.6 给了 {"rows": null}；两种都不该被记成输出非法。
+        arr = raw.get("array")
+        missing_array = (
+            not isinstance(arr, dict)
+            or arr.get("rows") is None
+            or arr.get("cols") is None
+        )
+        message_lower = str(exc).lower()
+        if missing_array and not find_array_sizes(case_text) and (
+            "array" in message_lower or "rows" in message_lower or "cols" in message_lower
+        ):
+            message = f"需求未给出阵列规模，输出也未给出（{exc}）；需用户补充唯一规模后再计算"
+            return None, "needs_confirmation", None, False, [message], None, OUTCOME_SEMANTIC_BLOCK
         return None, "validation_error", None, False, [str(exc)], str(exc), OUTCOME_VALIDATION_ERROR
+
+    if forced_block:
+        return (
+            requirement,
+            "blocked",
+            None,
+            False,
+            [forced_block],
+            None,
+            OUTCOME_SEMANTIC_BLOCK,
+        )
 
     result = DecisionEngine(KnowledgeBase.load()).evaluate(requirement)
     plan_ok = False
@@ -283,6 +316,22 @@ def _merge_fabricated(base: list[str], audit: dict[str, Any]) -> list[str]:
     return merged
 
 
+def _classify_rule_error(message: str) -> tuple[str, str] | None:
+    """把规则解析器的失败分成“缺信息”和“超范围”，不要一律算解析错误。
+
+    实测：``没识别出阵列规模`` 是缺关键信息，应让用户补一句，属 needs_confirmation；
+    ``阵列规模必须在 2–16 之间`` 和 ``v1 只支持 …`` 是明确不支持，属 blocked。
+    把这两类都记成 parse_error，会让“模型多问一句”和“规则直接算错”混为一谈。
+    """
+    if "没识别出阵列规模" in message:
+        return "needs_confirmation", "RULES_MISSING_SIZE"
+    if "阵列规模必须在" in message:
+        return "blocked", "RULES_SCALE_LIMIT"
+    if "只支持" in message:
+        return "blocked", "RULES_UNSUPPORTED"
+    return None
+
+
 def _run_rules(case: dict[str, Any], config_dir: Path) -> GroupRun:
     started = time.perf_counter()
     error: str | None = None
@@ -297,6 +346,7 @@ def _run_rules(case: dict[str, Any], config_dir: Path) -> GroupRun:
         "grounded_fields": [],
         "preflight_reasons": [],
     }
+    classified: tuple[str, str] | None = None
     try:
         preflight_reasons = preflight(case["text"])
         audit["preflight_reasons"] = list(preflight_reasons)
@@ -310,17 +360,47 @@ def _run_rules(case: dict[str, Any], config_dir: Path) -> GroupRun:
     except SpecError as exc:
         error = str(exc)
         error_code = "RULES_PARSE"
+        classified = _classify_rule_error(str(exc))
     except DomainError as exc:
         error = str(exc)
         error_code = "RULES_DOMAIN"
         fallback = OUTCOME_VALIDATION_ERROR
     latency_ms = round((time.perf_counter() - started) * 1000, 3)
+
+    if classified is not None and raw is None:
+        status, error_code = classified
+        field_matches, fabricated = _field_compare(
+            None, case["expected"]["fields"], case["expected"].get("forbidden_fields")
+        )
+        return GroupRun(
+            group="A_rules",
+            case_id=case["id"],
+            text=case["text"],
+            category=case["category"],
+            raw=None,
+            requirement=None,
+            decision_status=status,
+            selected_topology=None,
+            plan_ok=False,
+            blocking_reasons=[error] if error else [],
+            error=None,
+            error_code=error_code,
+            outcome=OUTCOME_SEMANTIC_BLOCK,
+            latency_ms=latency_ms,
+            usage={"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "source": "none"},
+            cost_yuan=0.0,
+            field_matches=field_matches,
+            fabricated_fields=fabricated,
+        )
+
     requirement, status, topology, plan_ok, reasons, plan_error, outcome = _decision_and_plan(
         raw,
         source=f"case:{case['id']}:rules",
         config_dir=config_dir,
         fallback_outcome=fallback,
         pending_fields=pending_fields,
+        forced_block=array_size_conflict(case["text"]),
+        case_text=case["text"],
     )
     if error and plan_error is None:
         plan_error = error
@@ -432,6 +512,8 @@ def _run_llm(case: dict[str, Any], gate: LLMGate, config_dir: Path) -> GroupRun:
         config_dir=config_dir,
         fallback_outcome=fallback,
         pending_fields=pending_fields,
+        forced_block=array_size_conflict(case["text"]),
+        case_text=case["text"],
     )
     if error and plan_error is None:
         plan_error = error

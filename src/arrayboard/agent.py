@@ -19,6 +19,7 @@ import yaml
 
 from .domain.decision import DecisionEngine, DecisionResult
 from .domain.feedback import FeedbackReport, build_feedback
+from .domain.guard import cn_to_int
 from .domain.knowledge import DomainError, KnowledgeBase
 from .domain.pipeline import PlanConsistency, build_plan_from_decision
 from .domain.requirements import (
@@ -88,11 +89,32 @@ def _number(pattern: str, text: str) -> float | None:
     return float(match.group(1)) if match else None
 
 
+_SIZE_PATTERN = re.compile(r"(\d{1,2})\s*[xX×*乘]\s*(\d{1,2})")
+_CN_SIZE_PATTERN = re.compile(r"([一二两三四五六七八九十]{1,3})\s*行\s*([一二两三四五六七八九十]{1,3})\s*列")
+_BOARD_CUES = ("板框", "外形", "外廓", "尺寸", "板子", "PCB")
+_UNIT_AFTER = re.compile(r"^\s*(mm|毫米|millimeter)", re.IGNORECASE)
+
+
+def _is_board_dimension(text: str, start: int, end: int) -> bool:
+    """板框尺寸不是阵列规模。实测反例：只说“板框45×30mm”时，旧逻辑把它当成阵列。"""
+    if _UNIT_AFTER.match(text[end:]):
+        return True
+    return any(cue in text[max(0, start - 6):start] for cue in _BOARD_CUES)
+
+
 def _array_size(text: str) -> tuple[int, int]:
     rows = cols = None
-    m = re.search(r"(\d{1,2})\s*[xX×*]\s*(\d{1,2})", text)
-    if m:
-        rows, cols = int(m.group(1)), int(m.group(2))
+    for match in _SIZE_PATTERN.finditer(text):
+        if _is_board_dimension(text, match.start(), match.end()):
+            continue
+        rows, cols = int(match.group(1)), int(match.group(2))
+        break
+    if rows is None:
+        cn = _CN_SIZE_PATTERN.search(text)
+        if cn:
+            rows, cols = cn_to_int(cn.group(1)), cn_to_int(cn.group(2))
+            if rows is None or cols is None:
+                rows = cols = None
     if rows is None:
         r = _first_int(r"(\d{1,2})\s*行", text)
         c = _first_int(r"(\d{1,2})\s*列", text)
@@ -169,6 +191,10 @@ def parse_requirement_rules(text: str) -> dict[str, Any]:
     text = text.strip()
     if not text:
         raise SpecError("输入为空")
+    # 旧接口（parse_text_rules）有这两条架构门禁，Requirement 接口此前漏了：
+    # 文本里写着“用 CD4067 扫描架”仍然会被解析成 4×4 然后选 cd4051，属于错误放行。
+    if "4067" in text:
+        raise SpecError("v1 只支持 CD4051 扫描架构，CD4067 在路线图中。")
     rows, cols = _array_size(text)
 
     array: dict[str, Any] = {"rows": rows, "cols": cols, "pitch_mm": 20}

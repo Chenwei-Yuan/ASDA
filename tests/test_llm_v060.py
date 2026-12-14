@@ -94,11 +94,23 @@ def test_mock_experiment_is_offline_and_reports_gap(tmp_path):
     assert result["meta"]["mock_is_oracle"] is True
     a = result["groups"]["A_rules"]["metrics"]
     b = result["groups"]["B_llm"]["metrics"]
-    assert a["field_accuracy"] < b["field_accuracy"]
+    # V0.7.0 起规则组也接入文本层冲突检测与 CD4067 门禁，11 例冻结集上
+    # A/B 的字段准确率已经相等（1.0）；Mock 响应本就按规则输出编写，
+    # 所以这组数据已不能证明“LLM 比规则准”，只能证明两条通路的判定一致。
+    # 组间差异改在延迟上验证，避免用一个不成立的断言继续假装有增益。
+    assert a["field_accuracy"] == 1.0
+    assert a["field_accuracy"] == b["field_accuracy"]
+    assert b["avg_latency_ms"] > a["avg_latency_ms"]
     # V0.6.1 起规则解析也先过确定性 preflight：C07 矛盾阵列、C09 不支持架构
-    # 不再被规则硬选一个数字，因此 A 的错误放行应为 0。
+    # 不再被规则硬选一个数字；V0.7.0 又把文本层冲突检测接进规则组，因此 A 的
+    # 错误放行应为 0。注意 V0.6.1 起“待确认”不再算进 blocked_correct，
+    # 所以 11 例里是 3 例硬阻断 + 3 例待确认，而不是旧的 7 例合计。
     assert a["false_select"] == 0
+    assert a["blocked_correct"] == 3
+    assert a["confirmation_correct"] == 3
     assert b["false_select"] == 0
+    assert b["blocked_correct"] == 3
+    assert b["confirmation_correct"] == 3
     assert b["plan_completion_rate"] == 1.0
     assert (tmp_path / "result.json").is_file()
     assert (tmp_path / "summary.md").is_file()
