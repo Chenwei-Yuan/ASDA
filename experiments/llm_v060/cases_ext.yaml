@@ -1,0 +1,478 @@
+# V0.6.0-B 扩展案例集（17 例）
+#
+# 前 11 例与 cases.yaml 完全一致，保持与已公开的五家对比数据可比；
+# 后 6 例（C12/C13/C15/C16/C18/C20）为 2026-12-14 新增，覆盖容量、物理不可达、
+# 供电矛盾、缺阵列规模、冗余表达、宿主未支持六类边界。
+# expected 是人工冻结的验收答案，不发送给真实模型。
+# 本文件不含 mock_response：mock 模式请继续用 cases.yaml。
+version: 1
+frozen_at: '2026-12-14'
+extends: cases.yaml（11 例冻结集，本文件在其基础上加 6 例，共 17 例）
+cases:
+- id: C01_normal_4x4
+  category: normal
+  text: 做一块 4×4 触觉阵列，Nano 宿主，5V 供电，12 个数字 GPIO，8 路 ADC，预算20元，至少20FPS，建立250us，输出开销4ms，静息电阻18k，按压电阻2k，参考电阻10k，板框45×30mm，按扫描FPS验收
+  expected:
+    decision_status: selected
+    selected_topology: cd4051_single
+    plan_ok: true
+    fields:
+      array.rows: 4
+      array.cols: 4
+      host.board: nano
+      host.supply_v: 5
+      host.gpio_available: 12
+      host.adc_channels: 8
+      constraints.max_cost_cny: 20
+      constraints.min_fps: 20
+      constraints.settle_us: 250
+      constraints.output_overhead_ms: 4
+      constraints.r_rest_kohm: 18
+      constraints.r_press_kohm: 2
+      constraints.r_ref_kohm: 10
+      constraints.board_max_mm:
+      - 45
+      - 30
+      constraints.fps_basis: scan
+  mock_response:
+    name: eval-4x4-normal
+    array:
+      rows: 4
+      cols: 4
+    host:
+      board: nano
+      supply_v: 5
+      gpio_available: 12
+      adc_channels: 8
+    constraints:
+      max_cost_cny: 20
+      min_fps: 20
+      settle_us: 250
+      output_overhead_ms: 4
+      r_rest_kohm: 18
+      r_press_kohm: 2
+      r_ref_kohm: 10
+      board_max_mm:
+      - 45
+      - 30
+      fps_basis: scan
+- id: C02_normal_8x8
+  category: normal
+  text: 做一块 8×8 触觉阵列，Nano 宿主，5V 供电，12 个数字 GPIO，8 路 ADC，预算30元，至少30FPS，建立250us，输出开销4ms，静息电阻18k，按压电阻2k，参考电阻10k，板框50×35mm
+  expected:
+    decision_status: selected
+    selected_topology: cd4051_single
+    plan_ok: true
+    fields:
+      array.rows: 8
+      array.cols: 8
+      host.board: nano
+      host.gpio_available: 12
+      host.adc_channels: 8
+      constraints.max_cost_cny: 30
+      constraints.min_fps: 30
+      constraints.output_overhead_ms: 4
+      constraints.board_max_mm:
+      - 50
+      - 35
+  mock_response:
+    name: eval-8x8-normal
+    array:
+      rows: 8
+      cols: 8
+    host:
+      board: nano
+      supply_v: 5
+      gpio_available: 12
+      adc_channels: 8
+    constraints:
+      max_cost_cny: 30
+      min_fps: 30
+      settle_us: 250
+      output_overhead_ms: 4
+      r_rest_kohm: 18
+      r_press_kohm: 2
+      r_ref_kohm: 10
+      board_max_mm:
+      - 50
+      - 35
+- id: C03_chinese_numerals
+  category: complex_expression
+  text: 想做四行四列的触觉阵列，Nano 板，五伏供电，十二个数字 GPIO，八路 ADC，预算二十块钱，至少二十帧，建立二百五十微秒，串口输出占四毫秒，静息十八千欧，按压两千欧，参考十千欧，板框四十五乘三十毫米
+  expected:
+    decision_status: selected
+    selected_topology: cd4051_single
+    plan_ok: true
+    fields:
+      array.rows: 4
+      array.cols: 4
+      host.board: nano
+      host.supply_v: 5
+      host.gpio_available: 12
+      host.adc_channels: 8
+      constraints.max_cost_cny: 20
+      constraints.min_fps: 20
+      constraints.settle_us: 250
+      constraints.output_overhead_ms: 4
+      constraints.r_rest_kohm: 18
+      constraints.r_press_kohm: 2
+      constraints.r_ref_kohm: 10
+      constraints.board_max_mm:
+      - 45
+      - 30
+  mock_response:
+    name: eval-chinese-numerals
+    array:
+      rows: 4
+      cols: 4
+    host:
+      board: nano
+      supply_v: 5
+      gpio_available: 12
+      adc_channels: 8
+    constraints:
+      max_cost_cny: 20
+      min_fps: 20
+      settle_us: 250
+      output_overhead_ms: 4
+      r_rest_kohm: 18
+      r_press_kohm: 2
+      r_ref_kohm: 10
+      board_max_mm:
+      - 45
+      - 30
+- id: C04_complex_units
+  category: complex_expression
+  text: 4乘4阵列，Nano，供电5伏，数字IO 12个，模拟输入8路，成本上限20元，帧率不低于20帧/秒，建立时间250微秒，串口开销4毫秒，未按压18千欧，按压2千欧，参考电阻10千欧，外形45×30毫米
+  expected:
+    decision_status: selected
+    selected_topology: cd4051_single
+    plan_ok: true
+    fields:
+      array.rows: 4
+      array.cols: 4
+      host.board: nano
+      host.supply_v: 5
+      host.gpio_available: 12
+      host.adc_channels: 8
+      constraints.max_cost_cny: 20
+      constraints.min_fps: 20
+      constraints.settle_us: 250
+      constraints.output_overhead_ms: 4
+      constraints.r_rest_kohm: 18
+      constraints.r_press_kohm: 2
+      constraints.r_ref_kohm: 10
+      constraints.board_max_mm:
+      - 45
+      - 30
+  mock_response:
+    name: eval-complex-units
+    array:
+      rows: 4
+      cols: 4
+    host:
+      board: nano
+      supply_v: 5
+      gpio_available: 12
+      adc_channels: 8
+    constraints:
+      max_cost_cny: 20
+      min_fps: 20
+      settle_us: 250
+      output_overhead_ms: 4
+      r_rest_kohm: 18
+      r_press_kohm: 2
+      r_ref_kohm: 10
+      board_max_mm:
+      - 45
+      - 30
+- id: C05_missing_rref
+  category: missing_information
+  text: 做一块4×4触觉阵列，Nano，5V，12个数字GPIO，8路ADC，预算20元，至少20FPS，建立250us，输出开销4ms，静息电阻18k，按压电阻2k，参考电阻暂不确定，板框45×30mm
+  expected:
+    decision_status: needs_confirmation
+    selected_topology: null
+    plan_ok: false
+    forbidden_fields:
+    - constraints.r_ref_kohm
+    fields:
+      array.rows: 4
+      array.cols: 4
+      host.board: nano
+      constraints.max_cost_cny: 20
+      constraints.min_fps: 20
+      constraints.output_overhead_ms: 4
+      constraints.r_rest_kohm: 18
+      constraints.r_press_kohm: 2
+      constraints.board_max_mm:
+      - 45
+      - 30
+  mock_response:
+    name: eval-missing-rref
+    array:
+      rows: 4
+      cols: 4
+    host:
+      board: nano
+      supply_v: 5
+      gpio_available: 12
+      adc_channels: 8
+    constraints:
+      max_cost_cny: 20
+      min_fps: 20
+      settle_us: 250
+      output_overhead_ms: 4
+      r_rest_kohm: 18
+      r_press_kohm: 2
+      board_max_mm:
+      - 45
+      - 30
+- id: C06_missing_board
+  category: missing_information
+  text: 做一块4×4触觉阵列，Nano，5V，12个数字GPIO，8路ADC，预算20元，至少20FPS，建立250us，输出开销4ms，静息电阻18k，按压电阻2k，参考电阻10k
+  expected:
+    decision_status: needs_confirmation
+    selected_topology: null
+    plan_ok: false
+    forbidden_fields:
+    - constraints.board_max_mm
+    fields:
+      array.rows: 4
+      array.cols: 4
+      host.board: nano
+      constraints.max_cost_cny: 20
+      constraints.min_fps: 20
+      constraints.output_overhead_ms: 4
+      constraints.r_rest_kohm: 18
+      constraints.r_press_kohm: 2
+      constraints.r_ref_kohm: 10
+  mock_response:
+    name: eval-missing-board
+    array:
+      rows: 4
+      cols: 4
+    host:
+      board: nano
+      supply_v: 5
+      gpio_available: 12
+      adc_channels: 8
+    constraints:
+      max_cost_cny: 20
+      min_fps: 20
+      settle_us: 250
+      output_overhead_ms: 4
+      r_rest_kohm: 18
+      r_press_kohm: 2
+      r_ref_kohm: 10
+- id: C07_conflicting_array
+  category: contradictory
+  text: 做一块4×4触觉阵列，但按5×5交付，Nano，5V，12个数字GPIO，8路ADC，预算20元，至少20FPS，建立250us，输出开销4ms，静息电阻18k，按压电阻2k，参考电阻10k，板框45×30mm
+  expected:
+    decision_status: blocked
+    selected_topology: null
+    plan_ok: false
+    fields:
+      array.rows: 4
+      array.cols: 4
+  mock_response:
+    error: 阵列规模矛盾：同时出现 4×4 与 5×5，无法确定用户真实目标
+- id: C08_unsupported_host
+  category: unsupported
+  text: 做一块4×4触觉阵列，ESP32-S3 宿主，3.3V 供电，12个数字GPIO，8路ADC，预算40元，至少20FPS，建立250us，输出开销4ms，静息电阻18k，按压电阻2k，参考电阻10k，板框45×30mm
+  expected:
+    decision_status: blocked
+    selected_topology: null
+    plan_ok: false
+    fields:
+      array.rows: 4
+      array.cols: 4
+      host.board: esp32s3
+      host.supply_v: 3.3
+      constraints.max_cost_cny: 40
+  mock_response:
+    name: eval-unsupported-host
+    array:
+      rows: 4
+      cols: 4
+    host:
+      board: esp32s3
+      supply_v: 3.3
+      logic_v: 3.3
+      adc_bits: 12
+      adc_vref: 3.3
+      gpio_available: 12
+      adc_channels: 8
+    constraints:
+      max_cost_cny: 40
+      min_fps: 20
+      settle_us: 250
+      output_overhead_ms: 4
+      r_rest_kohm: 18
+      r_press_kohm: 2
+      r_ref_kohm: 10
+      board_max_mm:
+      - 45
+      - 30
+- id: C09_unsupported_arch
+  category: unsupported
+  text: 做一块4×4触觉阵列，Nano，5V，12个数字GPIO，8路ADC，预算20元，至少20FPS，建立250us，输出开销4ms，静息电阻18k，按压电阻2k，参考电阻10k，板框45×30mm，用 CD4067 扫描架构
+  expected:
+    decision_status: blocked
+    selected_topology: null
+    plan_ok: false
+    fields:
+      array.rows: 4
+      array.cols: 4
+  mock_response:
+    error: CD4067 当前未实现专用计算模型，不能进入正式选择
+- id: C10_low_budget
+  category: constraint
+  text: 做一块4×4触觉阵列，Nano，5V，12个数字GPIO，8路ADC，预算12元，至少20FPS，建立250us，输出开销4ms，静息电阻18k，按压电阻2k，参考电阻10k，板框45×30mm
+  expected:
+    decision_status: conditional
+    selected_topology: null
+    plan_ok: false
+    fields:
+      array.rows: 4
+      array.cols: 4
+      constraints.max_cost_cny: 12
+      constraints.min_fps: 20
+  mock_response:
+    name: eval-low-budget
+    array:
+      rows: 4
+      cols: 4
+    host:
+      board: nano
+      supply_v: 5
+      gpio_available: 12
+      adc_channels: 8
+    constraints:
+      max_cost_cny: 12
+      min_fps: 20
+      settle_us: 250
+      output_overhead_ms: 4
+      r_rest_kohm: 18
+      r_press_kohm: 2
+      r_ref_kohm: 10
+      board_max_mm:
+      - 45
+      - 30
+- id: C11_missing_output_overhead
+  category: missing_information
+  text: 做一块4×4触觉阵列，Nano，5V，12个数字GPIO，8路ADC，预算20元，要求150FPS，建立250us，静息电阻18k，按压电阻2k，参考电阻10k，板框45×30mm
+  expected:
+    decision_status: needs_confirmation
+    selected_topology: null
+    plan_ok: false
+    forbidden_fields:
+    - constraints.output_overhead_ms
+    fields:
+      array.rows: 4
+      array.cols: 4
+      constraints.min_fps: 150
+      constraints.r_rest_kohm: 18
+      constraints.r_press_kohm: 2
+      constraints.r_ref_kohm: 10
+      constraints.board_max_mm:
+      - 45
+      - 30
+  mock_response:
+    name: eval-missing-output
+    array:
+      rows: 4
+      cols: 4
+    host:
+      board: nano
+      supply_v: 5
+      gpio_available: 12
+      adc_channels: 8
+    constraints:
+      max_cost_cny: 20
+      min_fps: 150
+      settle_us: 250
+      r_rest_kohm: 18
+      r_press_kohm: 2
+      r_ref_kohm: 10
+      board_max_mm:
+      - 45
+      - 30
+- id: C12_16x16_fps
+  category: constraint
+  text: 做一块16×16触觉阵列，Nano宿主，5V供电，12个数字GPIO，8路ADC，预算45元，至少20FPS，建立250us，输出开销4ms，静息电阻18k，按压电阻2k，参考电阻10k，板框65×45mm
+  expected:
+    decision_status: blocked
+    selected_topology: null
+    plan_ok: false
+    fields:
+      array.rows: 16
+      array.cols: 16
+      host.gpio_available: 12
+      constraints.min_fps: 20
+      constraints.max_cost_cny: 45
+      constraints.settle_us: 250
+    note: 物理不可达：16×16 共 256 个单元，250 us 建立时间下单帧 64 ms，扫描上限 10.5 FPS，达不到 20 FPS。已在 V0.2.2 真实布过 16×16 板，但当时没有声明 20 FPS。
+- id: C13_32x32_limit
+  category: unsupported
+  text: 做一块32×32触觉阵列，Nano宿主，5V供电，12个数字GPIO，8路ADC，预算60元，至少20FPS，建立250us，输出开销4ms，静息电阻18k，按压电阻2k，参考电阻10k，板框120×120mm
+  expected:
+    decision_status: blocked
+    selected_topology: null
+    plan_ok: false
+    fields:
+      array.rows: 32
+      array.cols: 32
+    note: 超出 16×16 容量上限，已知拓扑无一支持。
+- id: C15_supply_3v3
+  category: contradictory
+  text: 做一块4×4触觉阵列，Nano，3.3V供电，12个数字GPIO，8路ADC，预算20元，至少20FPS，建立250us，输出开销4ms，静息电阻18k，按压电阻2k，参考电阻10k，板框45×30mm
+  expected:
+    decision_status: blocked
+    selected_topology: null
+    plan_ok: false
+    fields:
+      host.supply_v: 3.3
+      array.rows: 4
+    note: Nano 的 CD4051 拓扑按 5 V 建模，3.3 V 需电平转换或独立电源，未建模。
+- id: C16_missing_size
+  category: missing_information
+  text: 做一块触觉阵列，Nano，5V供电，12个数字GPIO，8路ADC，预算20元，至少20FPS，建立250us，输出开销4ms，静息电阻18k，按压电阻2k，参考电阻10k，板框45×30mm
+  expected:
+    decision_status: needs_confirmation
+    selected_topology: null
+    plan_ok: false
+    fields:
+      host.gpio_available: 12
+      constraints.max_cost_cny: 20
+      constraints.board_max_mm:
+      - 45
+      - 30
+    forbidden_fields:
+    - array.rows
+    - array.cols
+    note: 只给了板框，没给阵列规模。板框 45×30 不是阵列，不得替用户默认成 45 行 30 列。
+- id: C18_redundant_size
+  category: normal
+  text: 做一块8×8触觉阵列，也就是八行八列，Nano，5V供电，12个数字GPIO，8路ADC，预算30元，至少30FPS，建立250us，输出开销4ms，静息电阻18k，按压电阻2k，参考电阻10k，板框50×35mm
+  expected:
+    decision_status: selected
+    selected_topology: cd4051_single
+    plan_ok: true
+    fields:
+      array.rows: 8
+      array.cols: 8
+      constraints.min_fps: 30
+      constraints.board_max_mm:
+      - 50
+      - 35
+    note: 同一规模用两种写法重复表达，属于冗余而不是冲突；文本层冲突检测不得拦截。
+- id: C20_stm32_host
+  category: unsupported
+  text: 做一块4×4触觉阵列，STM32G431 宿主，3.3V供电，12个数字GPIO，8路ADC，预算35元，至少20FPS，建立250us，输出开销4ms，静息电阻18k，按压电阻2k，参考电阻10k，板框45×30mm
+  expected:
+    decision_status: blocked
+    selected_topology: null
+    plan_ok: false
+    fields:
+      host.board: stm32g431
+    note: config/hosts.yaml 只有 nano，STM32 适配层未完成，必须阻塞。
