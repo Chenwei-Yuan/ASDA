@@ -6,7 +6,7 @@
 > Competition hashtag: `#嘉立创EDA AI生态热身赛`
 
 ![CI](https://github.com/Chenwei-Yuan/ASDA/actions/workflows/ci.yml/badge.svg)
-![version](https://img.shields.io/badge/version-V0.4.1-blue)
+![version](https://img.shields.io/badge/version-V0.7.0-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
 ![16x16 array board routed inside JLCEDA Pro](docs/images/hero_16x16_pcb.png)
@@ -42,7 +42,7 @@ All three: 0 unrouted nets, PCB DRC 0 violations, reopen-consistent.
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m pip install -e .
-.\.venv\Scripts\python.exe -m pytest -q      # 86 passed, 3 skipped without an EDA session
+.\.venv\Scripts\python.exe -m pytest -q      # 236 passed, 6 skipped without an EDA session
 ```
 
 Real EDA runs need an installed JLCEDA Pro CLI; see [README.md §6](README.md) and [ACCEPTANCE.md](ACCEPTANCE.md).

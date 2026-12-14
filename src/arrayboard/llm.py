@@ -672,7 +672,19 @@ class Transport(Protocol):
 
 
 class UrllibTransport:
-    """真实 HTTP transport；测试中不会被使用。"""
+    """真实 HTTP transport，只能由 ``LLMGate`` 持有。
+
+    V0.7.0 起不再允许“空手套”式直接 POST：构造时必须传入真实 ``LLMGate``，
+    每次 ``post`` 也会回查门禁（授权、预算、账本、受控调用窗口）。这样即使有人
+    绕过 CLI 自己 import 这个类，也会在发出请求前被拒绝，而不是先花钱再说。
+    """
+
+    def __init__(self, gate: "LLMGate"):
+        if not isinstance(gate, LLMGate):
+            raise LLMPaidCallNotAuthorized(
+                "UrllibTransport 必须绑定 LLMGate 实例；裸 transport 直连 HTTP 已被停用"
+            )
+        self._gate = gate
 
     def post(
         self,
@@ -683,6 +695,8 @@ class UrllibTransport:
         *,
         case_id: str | None = None,
     ) -> tuple[int, bytes]:
+        # 发请求前再查一次：授权/预算/账本/是否处于 gate 的受控调用窗口。
+        self._gate.assert_transport_allowed()
         request = urllib.request.Request(url, data=body, headers=headers, method="POST")
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -784,6 +798,8 @@ class LLMGate:
         self.config = config
         self.out_dir = Path(out_dir)
         self.out_dir.mkdir(parents=True, exist_ok=True)
+        # 受控调用窗口：只有 complete() 在真正发请求的那一瞬间会置 True。
+        self._transport_guard_active = False
         # 每次启动都落一份不含密钥的请求配置快照；参数变化直接留档。
         (self.out_dir / "llm_request_config.json").write_text(
             json.dumps(
@@ -796,7 +812,9 @@ class LLMGate:
             ),
             encoding="utf-8",
         )
-        self.transport = transport or (ScriptedTransport({}) if config.provider == "mock" else UrllibTransport())
+        self.transport = transport or (
+            ScriptedTransport({}) if config.provider == "mock" else UrllibTransport(self)
+        )
         self.logger = CallLogger(self.out_dir / "calls.jsonl")
         ledger_path = Path(config.budget_ledger) if config.budget_ledger else self.out_dir / "budget_ledger.json"
         self.ledger = (
@@ -830,6 +848,27 @@ class LLMGate:
             if self.ledger is not None:
                 add("budget.available", self.ledger.available() >= 0, f"{self.ledger.available():.6f} 元")
         return {"ok": all(item["ok"] for item in checks), "checks": checks, "config": self.config.public_dict()}
+
+    def assert_transport_allowed(self) -> None:
+        """transport 发请求前的最后一道闸门。
+
+        直接 import ``UrllibTransport`` 或绕过 CLI 调它，都会在这里被拒；
+        真正的调用只允许发生在 ``complete()`` 打开的受控窗口内。
+        """
+        if not isinstance(self, LLMGate):
+            raise LLMPaidCallNotAuthorized("transport 必须绑定真实 LLMGate")
+        if self.config.provider == "mock":
+            raise LLMPaidCallNotAuthorized("mock provider 不得走真实 HTTP transport")
+        if not self.config.allow_paid:
+            raise LLMPaidCallNotAuthorized("真实模型调用未授权：必须显式 allow_paid=True")
+        if self.config.budget_yuan <= 0:
+            raise LLMBudgetError("真实模型调用必须设置正数 budget_yuan")
+        if not self.config.budget_ledger:
+            raise LLMConfigError("真实模型调用必须设置稳定的 budget_ledger")
+        if not self._transport_guard_active:
+            raise LLMPaidCallNotAuthorized(
+                "已拒绝未受控的 HTTP 调用：必须经 LLMGate.complete() 完成预算预留后再发请求"
+            )
 
     def _validate_runtime(self) -> None:
         if self.config.provider != "mock":
@@ -917,13 +956,18 @@ class LLMGate:
         status_code = 0
         raw_body = b""
         try:
-            status_code, raw_body = self.transport.post(
-                f"{self.config.base_url}/chat/completions",
-                headers,
-                body,
-                self.config.timeout_s,
-                case_id=case_id,
-            )
+            # 只有这一次 post 在受控窗口内；异常路径也在 finally 里关窗。
+            self._transport_guard_active = True
+            try:
+                status_code, raw_body = self.transport.post(
+                    f"{self.config.base_url}/chat/completions",
+                    headers,
+                    body,
+                    self.config.timeout_s,
+                    case_id=case_id,
+                )
+            finally:
+                self._transport_guard_active = False
             if not (200 <= status_code < 300):
                 detail = raw_body.decode("utf-8", errors="replace")
                 raise LLMHTTPError(status_code, detail)

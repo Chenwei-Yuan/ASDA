@@ -7,8 +7,8 @@
 > English summary for reviewers: [README.en.md](README.en.md)
 
 ![CI](https://github.com/Chenwei-Yuan/ASDA/actions/workflows/ci.yml/badge.svg)
-![version](https://img.shields.io/badge/version-V0.4.1-blue)
-![tests](https://img.shields.io/badge/pytest-86%20passed%2C%203%20skipped-brightgreen)
+![version](https://img.shields.io/badge/version-V0.7.0-blue)
+![tests](https://img.shields.io/badge/pytest-236%20passed%2C%206%20skipped-brightgreen)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
 ![ASDA 自动布线结果：4×4 → 8×8 → 16×16，均由真实 EDA 会话导出](docs/images/route_progress.gif)
@@ -17,7 +17,7 @@
 
 ASDA 面向阵列感知采集板（电阻式触觉阵列、传感器矩阵等）的重复性工程设计：把阵列规模、宿主板、板框和接口约束，转换为可打开、可检查、可复现的嘉立创EDA专业版工程，并以网表、DRC、铜箔连通性和独立重开结果作为交付判据。
 
-当前仓库是 ASDA 的工程技术基线，版本 **V0.6.0-A**（原「阵列板 Copilot」），V0.3.0 保留为冻结基线，V0.2.3 保留为回归基线。已打通 Arduino Nano + CD4051 的 4×4、8×8、16×16 三个案例；V0.4.1 修正领域计算的 GPIO/灵敏度口径、硬约束语义，并打通“需求→决策→DesignPlan→真实 EDA”的连续闭环；V0.5.0-A 进一步打通“自然语言→Requirement→参数确认→领域决策→DesignPlan→真实 EDA”，加入有限次可审计纠错；V0.6.0-A 完成 16×16 的 Nano + CD4051 分组扩展真实闭环（786 走线 / 145 过孔 / 45 网单岛 / DRC 0 / 独立重开一致）及 4×4/8×8/16×16 审查处置。模型只负责需求抽取与解释，数值和拓扑选择仍由确定性代码完成；自主改版、STM32 适配和多架构规划仍在研发中。
+当前仓库是 ASDA 的工程技术基线，版本 **V0.7.0**（原「阵列板 Copilot」），V0.3.0 保留为冻结基线，V0.2.3 保留为回归基线。已打通 Arduino Nano + CD4051 的 4×4、8×8、16×16 三个案例；V0.4.1 修正领域计算的 GPIO/灵敏度口径、硬约束语义，并打通“需求→决策→DesignPlan→真实 EDA”的连续闭环；V0.5.0-A 进一步打通“自然语言→Requirement→参数确认→领域决策→DesignPlan→真实 EDA”，加入有限次可审计纠错；V0.6.0-A 完成 16×16 的 Nano + CD4051 分组扩展真实闭环（786 走线 / 145 过孔 / 45 网单岛 / DRC 0 / 独立重开一致）及 4×4/8×8/16×16 审查处置；V0.6.1～V0.6.3 补齐需求草案待确认状态、来源审计与字段溯源、跨入口统一付费门禁；V0.7.0 把上述工程线与今日的扩展案例集、真实多模型实验、离线回放、账本对账和提交物料（README 图、英文 README、CI、演示分镜）合成唯一候选集成线。模型只负责需求抽取与解释，数值和拓扑选择仍由确定性代码完成；自主改版、STM32 适配和多架构规划仍在研发中。
 
 ## 1. 真实场景与工程痛点
 
@@ -79,7 +79,7 @@ ASDA 面向阵列感知采集板（电阻式触觉阵列、传感器矩阵等）
 
 执行顺序按阶段推进：真实硬件验证 → 工程闭环 → 经验抽象为规则与测试 → Agent 实现 → 竞赛验收。当前处于“Agent 受限闭环”阶段：自然语言需求已能进入确定性领域决策并生成真实工程，但自主改版、开放域拓扑发现和模型直接生成电气数值仍未实现。
 
-**当前版本能力：** V0.6.0-A 仍只支持 Arduino Nano 宿主与 CD4051 扫描架构；已用 `cd4051_banked` 打通 16×16 真实 EDA 闭环（786 走线 / 145 过孔 / 45 网单岛 / DRC 0 / 独立重开一致 / 制造包完整），`cd4067`/`advanced_tia` 仍只有候选资料，不能执行。`min_fps` 默认指完整数据输出帧率；缺失 `output_overhead_ms` 且要求帧率时返回 `needs_confirmation`，只有显式 `fps_basis: scan` 才按扫描上限验收。缺失板框也返回 `needs_confirmation`，只有显式 `accept_default_board: true` 才使用 50×35 mm。真实后端 `native_cli` 为默认；带 `--pcb/--reopen` 时若未显式指定 `--backend`，自动使用 `native_cli`。纯离线 `run` 仍默认 `mock`，以保留 V0.2.3 回归行为。`eprj3` 是实验后端，未替换默认链路。
+**当前版本能力：** V0.7.0 仍只支持 Arduino Nano 宿主与 CD4051 扫描架构；已用 `cd4051_banked` 打通 16×16 真实 EDA 闭环（786 走线 / 145 过孔 / 45 网单岛 / DRC 0 / 独立重开一致 / 制造包完整），`cd4067`/`advanced_tia` 仍只有候选资料，不能执行。`min_fps` 默认指完整数据输出帧率；缺失 `output_overhead_ms` 且要求帧率时返回 `needs_confirmation`，只有显式 `fps_basis: scan` 才按扫描上限验收。缺失板框也返回 `needs_confirmation`，只有显式 `accept_default_board: true` 才使用 50×35 mm。**原文没有给阵列规模、模型却自填规模时，V0.7.0 一律回到 `needs_confirmation`**；原文明确要求超出 2–16 的规模时记 `blocked` 而不是校验错误。真实后端 `native_cli` 为默认；带 `--pcb/--reopen` 时若未显式指定 `--backend`，自动使用 `native_cli`。纯离线 `run` 仍默认 `mock`，以保留 V0.2.3 回归行为。`eprj3` 是实验后端，未替换默认链路。
 
 **本届研发范围：** 聚焦阵列感知采集硬件，仅做两层 PCB；基于真实硬件验证逐步扩展 STM32、单路 TIA 等采集架构，多通道模拟前端为待评估路线。四层、六层板教程仅作工具学习参考。两层板无法满足约束时，报告冲突，不强行给出合格结论。
 
@@ -92,7 +92,7 @@ ASDA 面向阵列感知采集板（电阻式触觉阵列、传感器矩阵等）
 - **真实 PCB 生成与布局。** 建立 Board 关联、导入器件与网络、按板框和 Nano 机械约束计算初始布局，核对焊盘、网络、板框闭合与铜层数。
 - **自动布线调用与独立验收。** 调用编辑器官方自动布线引擎，按 `PWR / GND / ADC / ADDR / ELECTRODE` 分类给定优先级和层方向，失败时按阶梯重试；布线后按真实焊盘形状和线宽重建铜箔，检查逐网单岛、跨网接触和游离铜。
 - **工程闭环验收。** 网表逐网络差异、BOM 双源核对、原理图/PCB DRC、磁盘落盘记录数核对、独立会话重开比对，全部有结构化输出。
-- **离线回归测试。** 不依赖 EDA 的 137 项测试可通过 `scripts/test.ps1 -Offline` 运行。V0.5.0-J1 为 132 项，V0.6.0 新增 5 项制造溯源失败关闭测试。
+- **离线回归测试。** 不依赖 EDA 的测试可通过 `scripts/test.ps1 -Offline` 运行，当前基线 **236 passed / 6 skipped**（V0.5.0-J1 为 132，V0.6.x 增补门禁与策略测试，V0.7.0 再增付费门禁绕过与判定守卫反例）。
 - **阵列领域决策（受限）。** 读取公开知识库与需求 YAML，按容量、GPIO、供电/逻辑/ADC、分压量程、帧预算、成本、板框占位做确定性计算；只允许 `cd4051_single`、`cd4051_banked` 进入选择，`cd4067_divider`、`advanced_tia` 仅作候选并明确阻塞。
 - **自然语言入口（V0.5.0-A）。** 规则解析可把完整中文需求转成 `Requirement`，再进入领域决策和 DesignPlan；可选 `--llm` 只用于需求抽取，不参与电气数值、拓扑评分或布局决策。信息不足时返回 `needs_confirmation` 和具体待确认字段，不编造阻值、FPS、成本或宿主能力。
 - **有限纠错（V0.5.0-A）。** `CorrectionLoop` 最多 2 次，只接受用户显式给出的 overrides；每轮记录 Requirement、overrides、决策状态和反馈，不自动放宽硬约束、不自动加预算、不把失败工程标记为成功。
@@ -144,7 +144,7 @@ cd ASDA
 .\scripts\test.ps1 -Offline -Arguments @('-q')
 ```
 
-当前基线为 **137 passed**（V0.5.0-J1 的 132 项 + V0.6.0 失败关闭门禁 5 项）。只做规划或 Mock 回归也可以直接使用项目解释器：
+当前基线为 **236 passed / 6 skipped**。只做规划或 Mock 回归也可以直接使用项目解释器：
 
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 -m arrayboard plan specs/16x16_nano.yaml
@@ -249,13 +249,15 @@ PCB 机械规格：4×4 为 45×30 mm，8×8 为 50×35 mm，16×16 为 65×45 m
 
 ## 9. 决策记录与对照实验
 
-下列记录来自 V0.6.0-B 研发线（分支 `feature/v0.6.0-llm-evaluation`，提交 `6f4e43e`）；生成脚本与 `llm_eval` 模块在该分支，主分支只同步记录正文。
+下列记录原属 V0.6.0-B 研发线（`feature/v0.6.0-llm-evaluation`），现随 V0.7.0 集成线（`feature/v0.7.0-integration`）一并进入本仓，脚本 `scripts/replay_llm_runs.py`、`scripts/reconcile_llm_costs.py` 也已入库。
 
 | 记录 | 内容 | 边界 |
 |---|---|---|
 | [多模型对比结论](docs/records/2026-12-14_多模型对比结论.md) | 五家真实调用：`qwen3.8-flash` / `deepseek-v4.1-flash` 均 0 错误放行、阻断 100%、计划 100%、字段 88.89%；`kimi-k2.6` 字段 91.11% 但错误放行 1 次 | 11 例定性；成本为按配置单价的估算，非账单 |
 | [冲突兜底复跑](docs/records/2026-12-14_冲突兜底复跑.md) | 文本层规模冲突检测接入后重跑五家：`kimi-k2.6` 的 `C07` 由错误放行改为阻断，五家错误放行均为 0；`glm-5.2-fast-preview` 连续两次出现 JSON 截断 | 兜底只认同段文本里的两个阵列规模，不替代语义判定 |
-| [扩展案例集 17 例](docs/records/2026-12-14_扩展案例集17例对照.md) | 11 例冻结集 + 6 例新边界，三家真实模型对照：`qwen3.8-flash` / `deepseek-v4.1-flash` 字段 87.96%、阻断 100%、0 错误放行；`kimi-k2.6` 字段 89.81% 但冲突案例再次出错放行。顺带修掉三处解析缺陷 | 17 例仍以定性为主；单次结果不稳定，表中同时给出错误数 |
+| [扩展案例集 17 例](docs/records/2026-12-14_扩展案例集17例对照.md) | 11 例冻结集 + 6 例新边界，三家真实模型历史运行：`qwen3.8-flash` / `deepseek-v4.1-flash` 字段 87.96%、阻断 100%、0 错误放行；`kimi-k2.6` 字段 89.81%、错误放行 1 次。**V0.7.0 离线回放复算**：规则基线 56/56、三家模型 55/56，规则已不劣于模型（旧分母 108 与新分母 56 不可直接比较，详见文内两处口径说明） | 17 例仍以定性为主；模型唯一失分是 prompt 未要求的 `fps_basis` 字段，属评分口径问题 |
+| [历史响应回放](docs/records/2026-12-14_历史响应回放.md) | 用三家历史 `result.json` 里的原始响应离线回放 V0.7.0 判定层：`cost=0`；kimi 的 C16（模型自填规模）与 C13（32×32 记成校验错误）两例被纠正为 `needs_confirmation` / `blocked` | 回放不重复来源审计，只检验判定层；不代表重新调用模型 |
+| [27 本账本对账](docs/records/2026-12-14_27本账本对账.md) | 31 个 run 目录（27 本真实账本 + 4 个 mock）与 458 条调用记录对账：账本 2.935354 元、日志 2.465722 元、差额 0.469632 元，29 条金额不等全部是失败调用按预留 commit | 账本口径不是账单；真实账单以平台为准 |
 | [多模型对比表](docs/records/2026-12-14_多模型对比.md) | 脚本生成的指标表与逐例差异 | 同上 |
 | [需求理解决策轨迹](docs/records/2026-12-14_需求理解决策轨迹_脱敏.md) | 11 个案例逐例：需求 → 解析 → 决策 → DesignPlan → 阻断理由 | 该次为 Mock，真实调用 0 次 |
 | [重复运行一致性](docs/records/2026-12-14_重复运行一致性.md) | 同一 `cases.yaml` 两次独立运行，11 例判定一致 | 只验证确定性，不代表模型增益 |

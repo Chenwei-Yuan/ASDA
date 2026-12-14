@@ -238,6 +238,11 @@ def _decision_and_plan(
         ):
             message = f"需求未给出阵列规模，输出也未给出（{exc}）；需用户补充唯一规模后再计算"
             return None, "needs_confirmation", None, False, [message], None, OUTCOME_SEMANTIC_BLOCK
+        # 原文明确给了超出支持范围的规模（kimi-k2.6 在 C13 如实返回 32×32）：这是需求
+        # 本身不可行，不是模型输出非法，不能记成 validation_error——那样会让“该阻断的
+        # 案例”被算成解析失败，掩盖真实处置。
+        if not missing_array and "2–16" in str(exc):
+            return None, "blocked", None, False, [str(exc)], None, OUTCOME_SEMANTIC_BLOCK
         return None, "validation_error", None, False, [str(exc)], str(exc), OUTCOME_VALIDATION_ERROR
 
     if forced_block:
@@ -250,6 +255,23 @@ def _decision_and_plan(
             None,
             OUTCOME_SEMANTIC_BLOCK,
         )
+
+    # 原文没给阵列规模、模型却自带了一个规模：这是模型替用户做决定，必须回到待确认。
+    # 独立反例：kimi-k2.6 在 C16（原文只说“做一块触觉阵列”）返回 4×4，历史版本直接
+    # selected，属错误放行；只靠解析异常兜底盖不住“模型自填规模”这一路。
+    if case_text and not find_array_sizes(case_text):
+        rows = getattr(requirement, "rows", None)
+        cols = getattr(requirement, "cols", None)
+        if rows and cols:
+            return (
+                requirement,
+                "needs_confirmation",
+                None,
+                False,
+                [f"原文没有给出阵列规模，模型自填 {rows}×{cols} 需用户确认后再计算"],
+                None,
+                OUTCOME_NEEDS_CONFIRMATION,
+            )
 
     result = DecisionEngine(KnowledgeBase.load()).evaluate(requirement)
     plan_ok = False

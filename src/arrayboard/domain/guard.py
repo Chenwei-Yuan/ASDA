@@ -24,7 +24,7 @@ _CN_DIGITS = {
     "五": 5, "六": 6, "七": 7, "八": 8, "九": 9,
 }
 
-_ASCII_PAIR = re.compile(r"(?<![\d.])(\d{1,2})\s*[×xX*]\s*(\d{1,2})(?![\d.])")
+_ASCII_PAIR = re.compile(r"(?<![\d.])(\d{1,2})\s*[×xX*乘＊]\s*(\d{1,2})(?![\d.])")
 _ASCII_ROWS = re.compile(r"(\d{1,2})\s*行\s*(\d{1,2})\s*列")
 _CN_ROWS = re.compile(r"([一二两三四五六七八九十]{1,3})\s*行\s*([一二两三四五六七八九十]{1,3})\s*列")
 
