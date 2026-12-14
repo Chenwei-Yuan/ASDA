@@ -85,10 +85,10 @@ def test_mock_experiment_is_offline_and_reports_gap(tmp_path):
     a = result["groups"]["A_rules"]["metrics"]
     b = result["groups"]["B_llm"]["metrics"]
     assert a["field_accuracy"] < b["field_accuracy"]
-    # 文本层冲突检测把 C07（4×4 与 5×5 同时出现）强制阻断，
-    # 规则组的错误放行从 2 降到 1；mock 组本来就全对，仍为 0。
-    assert a["false_select"] == 1
-    assert a["blocked_correct"] == 6
+    # 文本层冲突检测挡住 C07，Requirement 接口补齐 CD4067 门禁后挡住 C09，
+    # 规则组错误放行归零；剩下两个误阻断是中文数字写法（C03/C04）解析不全。
+    assert a["false_select"] == 0
+    assert a["blocked_correct"] == 7
     assert b["false_select"] == 0
     assert b["blocked_correct"] == 7
     assert b["plan_completion_rate"] == 1.0
