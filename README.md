@@ -3,6 +3,17 @@
 > 阵列感知硬件研发智能体 · 嘉立创EDA「AI驱动硬件开发工具生态热身赛」参赛项目
 >
 > 统一参赛话题：#嘉立创EDA AI生态热身赛
+>
+> English summary for reviewers: [README.en.md](README.en.md)
+
+![CI](https://github.com/Chenwei-Yuan/ASDA/actions/workflows/ci.yml/badge.svg)
+![version](https://img.shields.io/badge/version-V0.4.1-blue)
+![tests](https://img.shields.io/badge/pytest-86%20passed%2C%203%20skipped-brightgreen)
+![license](https://img.shields.io/badge/license-MIT-green)
+
+![ASDA 自动布线结果：4×4 → 8×8 → 16×16，均由真实 EDA 会话导出](docs/images/route_progress.gif)
+
+*三块板都是 ASDA 在嘉立创EDA专业版里自动布局布线后的真实结果（顶层铜箔红、底层蓝）：4×4 214 走线 / 21 过孔，8×8 271 / 36，16×16 635 / 125；三案飞线 0、DRC 0 违规、全部网络单岛、独立重开一致。*
 
 ASDA 面向阵列感知采集板（电阻式触觉阵列、传感器矩阵等）的重复性工程设计：把阵列规模、宿主板、板框和接口约束，转换为可打开、可检查、可复现的嘉立创EDA专业版工程，并以网表、DRC、铜箔连通性和独立重开结果作为交付判据。
 
@@ -212,6 +223,10 @@ $env:LCEDA_CLI = 'D:/lceda-pro/lceda-pro.exe'
 | T2 | [8×8](specs/08x08_nano.yaml) | 2 | 2 个 1×8 母座 | 25 / 64 | 同上；V0.2.3 额外要求工程格式 0 error、制造元数据齐全 |
 | T3 | [16×16](specs/16x16_nano.yaml) | 4 | 4 个 1×8 公针 | 45 / 128 | 网表零差异、原理图 DRC 0、PCB DRC 0、飞线 0、全部网络单岛、重开一致 |
 
+![三案例 PCB 实测：4×4、8×8、16×16，均由 ASDA 自动布线并导出](docs/images/three_cases_pcb.png)
+
+*左：4×4（V0.4.1 运行）；中：8×8（V0.3.0 `native_cli`）；右：16×16（V0.2.2）。三张图均来自真实 EDA 会话的 `pcb_routed.png`，只做了同区域裁剪与等比拼接，未改动画布内容。*
+
 实测布线结果：
 
 | 案例 | 走线 / 过孔 | 飞线 | PCB DRC | 单岛网络 | 独立重开 |
@@ -232,7 +247,26 @@ PCB 机械规格：4×4 为 45×30 mm，8×8 为 50×35 mm，16×16 为 65×45 m
 
 以上均为计划，不代表已实现。
 
-## 9. 赛事信息
+## 9. 决策记录与对照实验
+
+下列记录来自 V0.6.0-B 研发线（分支 `feature/v0.6.0-llm-evaluation`，提交 `6f4e43e`）；生成脚本与 `llm_eval` 模块在该分支，主分支只同步记录正文。
+
+| 记录 | 内容 | 边界 |
+|---|---|---|
+| [多模型对比结论](docs/records/2026-12-14_多模型对比结论.md) | 五家真实调用：`qwen3.8-flash` / `deepseek-v4.1-flash` 均 0 错误放行、阻断 100%、计划 100%、字段 88.89%；`kimi-k2.6` 字段 91.11% 但错误放行 1 次 | 11 例定性；成本为按配置单价的估算，非账单 |
+| [冲突兜底复跑](docs/records/2026-12-14_冲突兜底复跑.md) | 文本层规模冲突检测接入后重跑五家：`kimi-k2.6` 的 `C07` 由错误放行改为阻断，五家错误放行均为 0；`glm-5.2-fast-preview` 连续两次出现 JSON 截断 | 兜底只认同段文本里的两个阵列规模，不替代语义判定 |
+| [扩展案例集 17 例](docs/records/2026-12-14_扩展案例集17例对照.md) | 11 例冻结集 + 6 例新边界，三家真实模型对照：`qwen3.8-flash` / `deepseek-v4.1-flash` 字段 87.96%、阻断 100%、0 错误放行；`kimi-k2.6` 字段 89.81% 但冲突案例再次出错放行。顺带修掉三处解析缺陷 | 17 例仍以定性为主；单次结果不稳定，表中同时给出错误数 |
+| [多模型对比表](docs/records/2026-12-14_多模型对比.md) | 脚本生成的指标表与逐例差异 | 同上 |
+| [需求理解决策轨迹](docs/records/2026-12-14_需求理解决策轨迹_脱敏.md) | 11 个案例逐例：需求 → 解析 → 决策 → DesignPlan → 阻断理由 | 该次为 Mock，真实调用 0 次 |
+| [重复运行一致性](docs/records/2026-12-14_重复运行一致性.md) | 同一 `cases.yaml` 两次独立运行，11 例判定一致 | 只验证确定性，不代表模型增益 |
+
+真实调用覆盖 5 家：`qwen3.8-flash`、`deepseek-v4.1-flash`、`glm-5.2-fast-preview`、`qwen3.7-plus`、`kimi-k2.6`；`MiniMax/MiniMax-M3.1-Flash` 返回 HTTP 400「product is not activated」，未纳入对比。1024 输出上限曾导致 JSON 截断的假失败，统一改为 2048 后重跑。
+
+规模冲突不再交给模型判断：`src/arrayboard/domain/guard.py` 在文本层先判一次——同一段需求里出现两个不同阵列规模就直接阻断，判定与模型输出无关。上一轮 `kimi-k2.6` 在 `C07`（“4×4 阵列，但按 5×5 交付”）上的错误放行凭这一层消除；五家重跑后错误放行均为 0。`glm-5.2-fast-preview` 在同一配置下连续两次出现输出被 2048 token 截断，如实记录为模型侧缺陷，未再抬上限。
+
+provider 模板与执行顺序见该分支 `experiments/llm_v060/multimodel_plan.md`。
+
+## 10. 赛事信息
 
 | 项 | 内容 |
 |---|---|
@@ -245,7 +279,7 @@ PCB 机械规格：4×4 为 45×30 mm，8×8 为 50×35 mm，16×16 为 65×45 m
 | 统一参赛话题 | #嘉立创EDA AI生态热身赛 |
 | 赛事页 | https://oshwhub.com/activities/ai-hardware-tool-ecosystem |
 
-## 10. 目录结构
+## 11. 目录结构
 
 ```text
 ASDA/
@@ -265,7 +299,7 @@ ASDA/
 └── tests/                 # 单元与真实 EDA 测试
 ```
 
-## 11. 本仓库不包含
+## 12. 本仓库不包含
 
 - 报名回执、个人身份信息与联系方式；
 - 科研项目的私有设计文件、实验数据与采购记录；
@@ -273,7 +307,7 @@ ASDA/
 - 虚拟环境、缓存和构建产物；
 - 未获得公开授权的第三方材料。
 
-## 12. 许可证与结果边界
+## 13. 许可证与结果边界
 
 代码采用 [MIT License](LICENSE)。
 
