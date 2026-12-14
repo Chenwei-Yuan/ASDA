@@ -45,3 +45,11 @@ def test_unsupported_host_maps_to_blocked():
 
 def test_unknown_error_is_not_reclassified():
     assert _classify_rule_error("输入为空") is None
+
+
+def test_cd4067_is_rejected_by_requirement_rules():
+    """文本要求 CD4067 时，Requirement 接口必须明确拒绝，而不是选 cd4051。"""
+    with pytest.raises(SpecError) as exc:
+        parse_requirement_rules("做一块4×4触觉阵列，Nano，5V，用 CD4067 扫描架")
+    assert "CD4067" in str(exc.value)
+    assert _classify_rule_error(str(exc.value)) == ("blocked", "RULES_UNSUPPORTED")

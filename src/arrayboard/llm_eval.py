@@ -22,7 +22,7 @@ import yaml
 
 from .agent import SYSTEM_PROMPT_REQUIREMENT, parse_requirement_rules
 from .domain.decision import DecisionEngine
-from .domain.guard import array_size_conflict
+from .domain.guard import array_size_conflict, find_array_sizes
 from .domain.knowledge import DomainError, KnowledgeBase
 from .domain.pipeline import build_plan_from_decision
 from .domain.requirements import Requirement, requirement_from_mapping
@@ -176,6 +176,7 @@ def _decision_and_plan(
     config_dir: Path,
     fallback_outcome: str = OUTCOME_PARSE_ERROR,
     forced_block: str | None = None,
+    case_text: str = "",
 ) -> tuple[Requirement | None, str, str | None, bool, list[str], str | None, str]:
     """返回 requirement/status/topology/plan_ok/reasons/error/outcome。
 
@@ -195,6 +196,22 @@ def _decision_and_plan(
     try:
         requirement = requirement_from_mapping(raw, source=source)
     except DomainError as exc:
+        # 模型/规则没给 array，或给了 array 但 rows/cols 为 None，而需求文本本身
+        # 也没说阵列规模——这是“缺关键信息”，不是模型输出非法。
+        # 真实实测：qwen3.8-flash / deepseek-v4.1-flash 在 C16 直接省略 array，
+        # kimi-k2.6 给了 {"rows": null}；两种都不该被记成输出非法。
+        arr = raw.get("array")
+        missing_array = (
+            not isinstance(arr, dict)
+            or arr.get("rows") is None
+            or arr.get("cols") is None
+        )
+        message_lower = str(exc).lower()
+        if missing_array and not find_array_sizes(case_text) and (
+            "array" in message_lower or "rows" in message_lower or "cols" in message_lower
+        ):
+            message = f"需求未给出阵列规模，输出也未给出（{exc}）；需用户补充唯一规模后再计算"
+            return None, "needs_confirmation", None, False, [message], None, OUTCOME_SEMANTIC_BLOCK
         return None, "validation_error", None, False, [str(exc)], str(exc), OUTCOME_VALIDATION_ERROR
 
     if forced_block:
@@ -324,6 +341,7 @@ def _run_rules(case: dict[str, Any], config_dir: Path) -> GroupRun:
         config_dir=config_dir,
         fallback_outcome=fallback,
         forced_block=array_size_conflict(case["text"]),
+        case_text=case["text"],
     )
     if error and plan_error is None:
         plan_error = error
@@ -401,6 +419,7 @@ def _run_llm(case: dict[str, Any], gate: LLMGate, config_dir: Path) -> GroupRun:
         config_dir=config_dir,
         fallback_outcome=fallback,
         forced_block=array_size_conflict(case["text"]),
+        case_text=case["text"],
     )
     if error and plan_error is None:
         plan_error = error

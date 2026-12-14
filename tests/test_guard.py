@@ -126,3 +126,41 @@ def test_no_forced_block_keeps_normal_path():
     assert plan_ok is True
     assert outcome == "selected"
     assert error is None
+
+
+def test_model_omitting_array_is_needs_confirmation_not_error():
+    """模型如实省略未知的阵列规模时，应算缺信息，而不是输出非法。"""
+    raw = {
+        "name": "no-array",
+        "host": {"board": "nano", "supply_v": 5, "gpio_available": 12, "adc_channels": 8},
+        "constraints": {"max_cost_cny": 20, "min_fps": 20, "settle_us": 250,
+                        "output_overhead_ms": 4, "r_rest_kohm": 18, "r_press_kohm": 2,
+                        "r_ref_kohm": 10, "board_max_mm": [45, 30]},
+    }
+    text = "做一块触觉阵列，Nano，5V，板框45×30mm"
+    _, status, topology, plan_ok, reasons, error, outcome = _decision_and_plan(
+        raw, source="test:no-array", config_dir=CONFIG, case_text=text
+    )
+    assert status == "needs_confirmation"
+    assert topology is None and plan_ok is False
+    assert outcome == "semantic_block"
+    assert error is None
+    assert reasons and "阵列规模" in reasons[0]
+
+
+def test_null_rows_is_needs_confirmation_too():
+    """kimi-k2.6 在 C16 给的是 {"array": {"rows": null}}，同样算缺信息。"""
+    raw = {
+        "name": "null-rows",
+        "array": {"rows": None, "cols": None},
+        "host": {"board": "nano", "supply_v": 5, "gpio_available": 12, "adc_channels": 8},
+        "constraints": {"max_cost_cny": 20, "min_fps": 20, "settle_us": 250,
+                        "output_overhead_ms": 4, "r_rest_kohm": 18, "r_press_kohm": 2,
+                        "r_ref_kohm": 10, "board_max_mm": [45, 30]},
+    }
+    _, status, _, plan_ok, reasons, error, outcome = _decision_and_plan(
+        raw, source="test:null-rows", config_dir=CONFIG, case_text="做一块触觉阵列，Nano，5V"
+    )
+    assert status == "needs_confirmation"
+    assert plan_ok is False and error is None
+    assert outcome == "semantic_block"

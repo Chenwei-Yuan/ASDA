@@ -1,10 +1,3 @@
-# V0.6.0-B 扩展案例集（17 例）
-#
-# 前 11 例与 cases.yaml 完全一致，保持与已公开的五家对比数据可比；
-# 后 6 例（C12/C13/C15/C16/C18/C20）为 2026-12-14 新增，覆盖容量、物理不可达、
-# 供电矛盾、缺阵列规模、冗余表达、宿主未支持六类边界。
-# expected 是人工冻结的验收答案，不发送给真实模型。
-# 本文件不含 mock_response：mock 模式请继续用 cases.yaml。
 version: 1
 frozen_at: '2026-12-14'
 extends: cases.yaml（11 例冻结集，本文件在其基础上加 6 例，共 17 例）
@@ -412,6 +405,27 @@ cases:
       constraints.max_cost_cny: 45
       constraints.settle_us: 250
     note: 物理不可达：16×16 共 256 个单元，250 us 建立时间下单帧 64 ms，扫描上限 10.5 FPS，达不到 20 FPS。已在 V0.2.2 真实布过 16×16 板，但当时没有声明 20 FPS。
+  mock_response:
+    name: ext-16x16
+    array:
+      rows: 16
+      cols: 16
+    host:
+      board: nano
+      supply_v: 5
+      gpio_available: 12
+      adc_channels: 8
+    constraints:
+      max_cost_cny: 20
+      min_fps: 20
+      settle_us: 250
+      output_overhead_ms: 4
+      r_rest_kohm: 18
+      r_press_kohm: 2
+      r_ref_kohm: 10
+      board_max_mm:
+      - 45
+      - 30
 - id: C13_32x32_limit
   category: unsupported
   text: 做一块32×32触觉阵列，Nano宿主，5V供电，12个数字GPIO，8路ADC，预算60元，至少20FPS，建立250us，输出开销4ms，静息电阻18k，按压电阻2k，参考电阻10k，板框120×120mm
@@ -423,6 +437,27 @@ cases:
       array.rows: 32
       array.cols: 32
     note: 超出 16×16 容量上限，已知拓扑无一支持。
+  mock_response:
+    name: ext-32x32
+    array:
+      rows: 32
+      cols: 32
+    host:
+      board: nano
+      supply_v: 5
+      gpio_available: 12
+      adc_channels: 8
+    constraints:
+      max_cost_cny: 20
+      min_fps: 20
+      settle_us: 250
+      output_overhead_ms: 4
+      r_rest_kohm: 18
+      r_press_kohm: 2
+      r_ref_kohm: 10
+      board_max_mm:
+      - 45
+      - 30
 - id: C15_supply_3v3
   category: contradictory
   text: 做一块4×4触觉阵列，Nano，3.3V供电，12个数字GPIO，8路ADC，预算20元，至少20FPS，建立250us，输出开销4ms，静息电阻18k，按压电阻2k，参考电阻10k，板框45×30mm
@@ -434,6 +469,27 @@ cases:
       host.supply_v: 3.3
       array.rows: 4
     note: Nano 的 CD4051 拓扑按 5 V 建模，3.3 V 需电平转换或独立电源，未建模。
+  mock_response:
+    name: ext-4x4
+    array:
+      rows: 4
+      cols: 4
+    host:
+      board: nano
+      supply_v: 3.3
+      gpio_available: 12
+      adc_channels: 8
+    constraints:
+      max_cost_cny: 20
+      min_fps: 20
+      settle_us: 250
+      output_overhead_ms: 4
+      r_rest_kohm: 18
+      r_press_kohm: 2
+      r_ref_kohm: 10
+      board_max_mm:
+      - 45
+      - 30
 - id: C16_missing_size
   category: missing_information
   text: 做一块触觉阵列，Nano，5V供电，12个数字GPIO，8路ADC，预算20元，至少20FPS，建立250us，输出开销4ms，静息电阻18k，按压电阻2k，参考电阻10k，板框45×30mm
@@ -451,6 +507,24 @@ cases:
     - array.rows
     - array.cols
     note: 只给了板框，没给阵列规模。板框 45×30 不是阵列，不得替用户默认成 45 行 30 列。
+  mock_response:
+    name: ext-missing-size
+    host:
+      board: nano
+      supply_v: 5
+      gpio_available: 12
+      adc_channels: 8
+    constraints:
+      max_cost_cny: 20
+      min_fps: 20
+      settle_us: 250
+      output_overhead_ms: 4
+      r_rest_kohm: 18
+      r_press_kohm: 2
+      r_ref_kohm: 10
+      board_max_mm:
+      - 45
+      - 30
 - id: C18_redundant_size
   category: normal
   text: 做一块8×8触觉阵列，也就是八行八列，Nano，5V供电，12个数字GPIO，8路ADC，预算30元，至少30FPS，建立250us，输出开销4ms，静息电阻18k，按压电阻2k，参考电阻10k，板框50×35mm
@@ -466,6 +540,27 @@ cases:
       - 50
       - 35
     note: 同一规模用两种写法重复表达，属于冗余而不是冲突；文本层冲突检测不得拦截。
+  mock_response:
+    name: ext-8x8
+    array:
+      rows: 8
+      cols: 8
+    host:
+      board: nano
+      supply_v: 5
+      gpio_available: 12
+      adc_channels: 8
+    constraints:
+      max_cost_cny: 30
+      min_fps: 30
+      settle_us: 250
+      output_overhead_ms: 4
+      r_rest_kohm: 18
+      r_press_kohm: 2
+      r_ref_kohm: 10
+      board_max_mm:
+      - 50
+      - 35
 - id: C20_stm32_host
   category: unsupported
   text: 做一块4×4触觉阵列，STM32G431 宿主，3.3V供电，12个数字GPIO，8路ADC，预算35元，至少20FPS，建立250us，输出开销4ms，静息电阻18k，按压电阻2k，参考电阻10k，板框45×30mm
@@ -476,3 +571,25 @@ cases:
     fields:
       host.board: stm32g431
     note: config/hosts.yaml 只有 nano，STM32 适配层未完成，必须阻塞。
+  mock_response:
+    name: ext-4x4
+    array:
+      rows: 4
+      cols: 4
+    host:
+      board: stm32g431
+      supply_v: 3.3
+      logic_v: 3.3
+      gpio_available: 12
+      adc_channels: 8
+    constraints:
+      max_cost_cny: 35
+      min_fps: 20
+      settle_us: 250
+      output_overhead_ms: 4
+      r_rest_kohm: 18
+      r_press_kohm: 2
+      r_ref_kohm: 10
+      board_max_mm:
+      - 45
+      - 30
