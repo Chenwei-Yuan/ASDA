@@ -17,7 +17,7 @@
 
 ASDA 面向阵列感知采集板（电阻式触觉阵列、传感器矩阵等）的重复性工程设计：把阵列规模、宿主板、板框和接口约束，转换为可打开、可检查、可复现的嘉立创EDA专业版工程，并以网表、DRC、铜箔连通性和独立重开结果作为交付判据。
 
-当前仓库是 ASDA 的工程技术基线，版本 **V0.4.1**（原「阵列板 Copilot」），V0.3.0 保留为冻结基线，V0.2.3 保留为回归基线。已打通 Arduino Nano + CD4051 的 4×4、8×8、16×16 三个案例；V0.4.1 修正领域计算的 GPIO/灵敏度口径、硬约束语义，并打通“需求→决策→DesignPlan→真实 EDA”的连续闭环。模型自主决策、STM32 适配和多架构规划仍在研发中，尚未实现。
+当前仓库是 ASDA 的工程技术基线，版本 **V0.5.0-A**（原「阵列板 Copilot」），V0.3.0 保留为冻结基线，V0.2.3 保留为回归基线。已打通 Arduino Nano + CD4051 的 4×4、8×8、16×16 三个案例；V0.4.1 修正领域计算的 GPIO/灵敏度口径、硬约束语义，并打通“需求→决策→DesignPlan→真实 EDA”的连续闭环；V0.5.0-A 进一步打通“自然语言→Requirement→参数确认→领域决策→DesignPlan→真实 EDA”，加入有限次可审计纠错。模型只负责需求抽取与解释，数值和拓扑选择仍由确定性代码完成；自主改版、STM32 适配和多架构规划仍在研发中。
 
 ## 1. 真实场景与工程痛点
 
@@ -35,14 +35,16 @@ ASDA 面向阵列感知采集板（电阻式触觉阵列、传感器矩阵等）
 ## 2. 技术架构
 
 ```text
-YAML 规格
-  → spec.py       校验阵列规模、宿主、板框、层数与接口
+自然语言 / YAML 规格
+  → agent.py     规则或 LLM 抽取 → Requirement；不生成电气数值
+  → domain/requirements.py  显式值 / 默认假设 / 待确认来源
+  → spec.py       旧接口：校验阵列规模、宿主、板框、层数与接口
   → planner.py    电气规划：复用器、地址、INH、分压、去耦、连接器
   → config/       器件与宿主引脚：立创编号、MPN、封装、焊盘、Nano 排针
   → lceda.py + js/  在 EDA 内创建原理图 / PCB / 布局 / 自动布线
   → execution.py  统一后端协议与工具链指纹；native_cli 适配层
   → eprj3.py + js/eprj3_*.js  实验后端：eprj3 工程生成 + 客户端布线/导出
-  → domain/  领域知识、需求/约束、确定性电气计算、候选拓扑决策、决策→DesignPlan 闭环
+  → domain/  领域知识、需求/约束、确定性电气计算、候选拓扑决策、决策→DesignPlan 闭环、有限纠错
   → netlist.py / report.py  网表比对、BOM 双源核对、DRC 汇总
   → archive.py    归档工程与证据，独立会话重开复验
 ```
@@ -51,11 +53,12 @@ YAML 规格
 |---|---|
 | `src/arrayboard/spec.py` | 规格校验与默认值，拒绝超出当前支持范围的输入 |
 | `src/arrayboard/planner.py` | 行列扫描拓扑、地址与使能分配、分压与去耦、连接器规划 |
-| `src/arrayboard/agent.py` | 自然语言 → 受限规格 YAML；默认规则解析，可选 LLM 接口，仅做规格解析 |
+| `src/arrayboard/agent.py` | 自然语言 → Requirement / 旧规格 YAML；默认规则解析，可选 LLM 抽取；不生成电气数值 |
 | `src/arrayboard/lceda.py` | EDA CLI 会话、工程创建、器件检索、原理图与 PCB 执行、回读 |
 | `src/arrayboard/execution.py` | `ExecutionBackend` 协议、版本/commit/EDA/超时指纹、`native_cli` 适配 |
 | `src/arrayboard/eprj3.py` | 实验后端：DesignPlan→design.json、eprj3 调用、属性注入、网表/DRC/重开/导出 |
 | `src/arrayboard/domain/` | 四类知识分层、需求约束、电气计算、候选拓扑选择、单一 DesignPlan 闭环与阻塞理由 |
+| `src/arrayboard/domain/feedback.py` | 有限次、可审计的错误反馈与纠错循环；只接受用户显式 overrides |
 | `src/arrayboard/pcb.py` | PCB 关联、布局、板框与 Nano 机械约束、焊盘与网络核对 |
 | `src/arrayboard/route.py` | 布线分类、优先级、重试阶梯与铜箔几何连通性判定 |
 | `src/arrayboard/netlist.py` | 目标网表与真实 Protel2 网表逐网络比对 |
@@ -74,9 +77,9 @@ YAML 规格
 3. **自主决策，而非模板拼接。** 目标是让 Agent 根据约束选择拓扑、器件和布局策略，而不是套固定模板。
 4. **工程闭环，而非生成即结束。** 生成之后必须验证、归档、可复现；失败要给出诊断，不静默通过。
 
-执行顺序按阶段推进：真实硬件验证 → 工程闭环 → 经验抽象为规则与测试 → Agent 实现 → 竞赛验收。当前处于"真实硬件与工程闭环"阶段，Agent 的自主决策尚未实现。
+执行顺序按阶段推进：真实硬件验证 → 工程闭环 → 经验抽象为规则与测试 → Agent 实现 → 竞赛验收。当前处于“Agent 受限闭环”阶段：自然语言需求已能进入确定性领域决策并生成真实工程，但自主改版、开放域拓扑发现和模型直接生成电气数值仍未实现。
 
-**当前版本能力：** V0.4.1 仍只支持 Arduino Nano 宿主与 CD4051 扫描架构；新增“需求→决策→DesignPlan→真实 EDA”闭环，但 `cd4067`/`advanced_tia` 只有候选资料，不能执行。真实后端 `native_cli` 为默认；带 `--pcb/--reopen` 时若未显式指定 `--backend`，自动使用 `native_cli`。纯离线 `run` 仍默认 `mock`，以保留 V0.2.3 回归行为。`eprj3` 是实验后端，未替换默认链路。
+**当前版本能力：** V0.5.0-A 仍只支持 Arduino Nano 宿主与 CD4051 扫描架构；新增“自然语言→Requirement→参数确认→领域决策→DesignPlan→真实 EDA”闭环与有限纠错，但 `cd4067`/`advanced_tia` 只有候选资料，不能执行。`min_fps` 默认指完整数据输出帧率；缺失 `output_overhead_ms` 且要求帧率时返回 `needs_confirmation`，只有显式 `fps_basis: scan` 才按扫描上限验收。缺失板框也返回 `needs_confirmation`，只有显式 `accept_default_board: true` 才使用 50×35 mm。真实后端 `native_cli` 为默认；带 `--pcb/--reopen` 时若未显式指定 `--backend`，自动使用 `native_cli`。纯离线 `run` 仍默认 `mock`，以保留 V0.2.3 回归行为。`eprj3` 是实验后端，未替换默认链路。
 
 **本届研发范围：** 聚焦阵列感知采集硬件，仅做两层 PCB；基于真实硬件验证逐步扩展 STM32、单路 TIA 等采集架构，多通道模拟前端为待评估路线。四层、六层板教程仅作工具学习参考。两层板无法满足约束时，报告冲突，不强行给出合格结论。
 
@@ -89,9 +92,10 @@ YAML 规格
 - **真实 PCB 生成与布局。** 建立 Board 关联、导入器件与网络、按板框和 Nano 机械约束计算初始布局，核对焊盘、网络、板框闭合与铜层数。
 - **自动布线调用与独立验收。** 调用编辑器官方自动布线引擎，按 `PWR / GND / ADC / ADDR / ELECTRODE` 分类给定优先级和层方向，失败时按阶梯重试；布线后按真实焊盘形状和线宽重建铜箔，检查逐网单岛、跨网接触和游离铜。
 - **工程闭环验收。** 网表逐网络差异、BOM 双源核对、原理图/PCB DRC、磁盘落盘记录数核对、独立会话重开比对，全部有结构化输出。
-- **离线回归测试。** 不依赖 EDA 的 86 项测试可通过 `scripts/test.ps1 -Offline` 运行。
+- **离线回归测试。** 不依赖 EDA 的 96 项测试可通过 `scripts/test.ps1 -Offline` 运行。V0.4.1 原有 86 项，V0.5.0-A 新增 10 项门禁、自然语言与纠错测试。
 - **阵列领域决策（受限）。** 读取公开知识库与需求 YAML，按容量、GPIO、供电/逻辑/ADC、分压量程、帧预算、成本、板框占位做确定性计算；只允许 `cd4051_single`、`cd4051_banked` 进入选择，`cd4067_divider`、`advanced_tia` 仅作候选并明确阻塞。
-- **自然语言入口（受限）。** 规则解析可把"8×8、板框 50×35"转成规格 YAML；可选 `--llm` 调用 OpenAI 兼容接口，仅用于规格解析，不参与拓扑与布局决策。
+- **自然语言入口（V0.5.0-A）。** 规则解析可把完整中文需求转成 `Requirement`，再进入领域决策和 DesignPlan；可选 `--llm` 只用于需求抽取，不参与电气数值、拓扑评分或布局决策。信息不足时返回 `needs_confirmation` 和具体待确认字段，不编造阻值、FPS、成本或宿主能力。
+- **有限纠错（V0.5.0-A）。** `CorrectionLoop` 最多 2 次，只接受用户显式给出的 overrides；每轮记录 Requirement、overrides、决策状态和反馈，不自动放宽硬约束、不自动加预算、不把失败工程标记为成功。
 
 V0.2.2 实测（2026-12-08，EDA 4.1.126 半离线模式）：4×4 为 214 走线 / 21 过孔，8×8 为 260 / 34，16×16 为 635 / 125；三案飞线均为 0，PCB DRC 均为 0 违规，全部网络单岛连通，独立重开一致。V0.2.3 对 8×8 做制造前整改后为 271 走线 / 36 过孔，25 个网络全部单岛，独立重开 `matches_original=true`。
 
@@ -101,11 +105,13 @@ V0.4.0 决策回归（2026-12-11，已被 V0.4.1 修正）：4×4 选 `cd4051_si
 
 V0.4.1 修正回归（2026-12-11）：4×4 为 2 mux / 6 数字 GPIO + 1 ADC = 7 信号 / 1 连接器 / 168.0 扫描 FPS / 100.5 完整输出 FPS；8×8 为 2 / 7 / 2 / 42.0 / 36.0；16×16 为 4 / 10 数字 + 1 ADC = 11 信号 / 4 / 10.5 / 10.1。静息灵敏度 62.652 mV/kΩ、12.831 codes/kΩ。预算 12 元跨 9–20 元区间时返回 `conditional`，不再 `selected`；9 个数字 GPIO 的 16×16 返回 `blocked`；未知宿主返回 `blocked`；缺失 Rrest/Rpress/Rref 返回 `needs_confirmation`；CD4067/TIA 标 `not_implemented` 且不输出计算值。`decide-run` 从 4×4 需求直接生成 DesignPlan 并跑通 `native_cli`：17/17 网、215 走线 / 20 过孔、0 飞线、DRC 0、独立重开 `matches_original=true`，63.5 s；指纹 ASDA 0.4.1 / EDA 4.1.126.e878aa07。
 
+V0.5.0-A 闭环回归（2026-12-11，最终提交 `c187061`）：同一段中文需求先经 `agent-run` 抽取为 `Requirement`，决策 `selected` 选择 `cd4051_single`（得分 63.4），再由唯一 DesignPlan 驱动 `native_cli`。GPIO 6 数字 + 1 ADC；分压 1.770–4.082 V；扫描 168.0 FPS，完整输出 100.5 FPS，用户显式接受按扫描验收。真实工程 17/17 网、48 引脚、0 网表差异；215 走线 / 20 过孔 / 0 飞线、走线总长 348.26 mm；17/17 网络单岛、0 短路、0 游离铜；PCB DRC 0；独立重开 `matches_original=true`。总耗时 65.0 s；指纹 ASDA 0.5.0 / commit `c187061` / EDA 4.1.126.e878aa07。BOM 双源核对、原理图 DRC、工程严格格式均通过。制造文件导出与 Codex B 的独立制造模块未在本轮完成，不能宣称已具备制造放行。
+
 以上是软件与 EDA 工程层面的结果，**不代表实物已打样、电气性能已达标或具备量产能力**。
 
 ## 5. 尚未实现
 
-- **模型自主决策。** 当前候选拓扑由确定性规则和知识库评分产生；LLM 只做规格解析，不生成电气数值、不参与方案比较或失败改版。
+- **模型自主决策与自主改版。** 当前候选拓扑由确定性规则和知识库评分产生；LLM 只做需求抽取与解释，不生成电气数值、不参与方案比较或失败改版。纠错循环只接受用户显式 overrides，不是自主试错。
 - **STM32 及其他宿主适配。** 代码与配置目前只支持 Arduino Nano 的 DesignPlan 生成；STM32、ESP32 与 CD4067 尚未接入真实 EDA 执行链。
 - **多架构自动选型。** 仅 `cd4051_single`、`cd4051_banked` 可被选择；CD4067 分压与 Advanced TIA 只是 `candidate_only`，未进入 ASDA DesignPlan。
 - **自研布局布线算法。** 布局是规则计算，布线调用编辑器自带引擎；没有自研的布局优化器或布线器。
@@ -138,12 +144,26 @@ cd ASDA
 .\scripts\test.ps1 -Offline -Arguments @('-q')
 ```
 
-当前基线为 **86 passed**（原有 73 项 + V0.4.1 新增 13 项反例/边界测试）。只做规划或 Mock 回归也可以直接使用项目解释器：
+当前基线为 **96 passed**（V0.4.1 的 86 项 + V0.5.0-A 新增 10 项门禁/自然语言/纠错测试）。只做规划或 Mock 回归也可以直接使用项目解释器：
 
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 -m arrayboard plan specs/16x16_nano.yaml
 .\.venv\Scripts\python.exe -X utf8 -m arrayboard run-all --backend mock
 ```
+
+### 自然语言闭环（V0.5.0-A）
+
+`agent-run` 把中文需求抽取为 `Requirement`，经参数来源确认和领域决策后生成 DesignPlan；离线可用 `mock`，真实 EDA 用 `native_cli`：
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 -m arrayboard agent-run `
+  "做一块 4×4 触觉阵列，Nano 宿主，5V 供电，12 个数字 GPIO，8 路 ADC，预算20元，至少20FPS，建立250us，输出开销4ms，静息电阻18k，按压电阻2k，参考电阻10k，板框45×30mm，按扫描FPS验收" `
+  --backend mock --out build/v050/agent/mock-4x4
+```
+
+`--out` 根目录会保留 `requirement.yaml`、`decision.json`、`plan.json`、`plan_consistency.json`、`feedback.json`、`agent.json`。真实 EDA 增加 `--pcb --route --reopen --headless`；带 `--pcb/--reopen` 且不写 `--backend` 时默认 `native_cli`，真实工程写入 `--project-dir` 指定的时间戳目录。
+
+需要严格按完整数据输出帧率验收时，必须提供 `output_overhead_ms`；只有用户明确接受按扫描上限验收，才在需求中写 `fps_basis: scan`。板框缺失时返回 `needs_confirmation`；只有用户明确接受默认 50×35 mm，才写 `accept_default_board: true`。`blocked`、`conditional`、`needs_confirmation` 都不会静默进入真实 EDA。
 
 ### 阵列领域决策
 

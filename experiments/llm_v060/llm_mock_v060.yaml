@@ -1,0 +1,14 @@
+# V0.6.0-B Mock 实验配置：不含任何密钥值。
+# 真实实验必须另建配置：provider=openai/bailian、allow_paid=true、
+# budget_yuan>0、模型单价按实际合同填写，并由用户另行授权。
+provider: mock
+model: mock-requirement-v1
+timeout_s: 30
+max_output_tokens: 1024
+temperature: 0
+budget_yuan: 0
+allow_paid: false
+max_retries: 0
+price:
+  input_per_million_cny: 0
+  output_per_million_cny: 0

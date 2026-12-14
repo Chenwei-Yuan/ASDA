@@ -1,12 +1,12 @@
-# 阵列板 Copilot V0.4.1 架构
+# 阵列板 Copilot V0.5.0-A 架构
 
 ```text
-YAML → 规格校验 → 电气规划 → 真实器件匹配 → EDA 原理图
-                                               ↓
-           报告 ← 网表 / BOM / DRC / 格式校验 ← 保存、回读、归档
+自然语言/YAML → 需求抽取 → 参数来源确认 → 领域决策 → DesignPlan
+                                                   ↓
+           报告 ← 网表 / BOM / DRC / 格式校验 ← 保存、回读、归档 ← 真实 EDA
 ```
 
-`spec.py` 校验输入。 `planner.py` 按行列数计算复用器、地址、使能、连接器、分压与去耦。器件编号、EDA 封装、通道脚位和 Nano 排针定义来自 `config/`。真实入口为 `lceda.py` 和 `js/`。 `netlist.py`、`report.py` 供真实和 Mock 后端共用。
+`agent.py` 负责自然语言到 `Requirement` 的抽取；`domain/requirements.py` 统一校验并记录显式值、默认假设与待确认项。`spec.py` 保留旧 YAML 入口。`planner.py` 按行列数计算复用器、地址、使能、连接器、分压与去耦。器件编号、EDA 封装、通道脚位和 Nano 排针定义来自 `config/`。真实入口为 `lceda.py` 和 `js/`。`netlist.py`、`report.py` 供真实和 Mock 后端共用。`domain/feedback.py` 只处理用户显式 overrides 的有限纠错。
 
 ## V0.2.3 制造准备整改
 
@@ -103,3 +103,21 @@ PowerShell 7 从 EDA CLI 的原始标准输出文件按 UTF-8 读取 JSON。调�
 - 公开仓库只带脱敏 `config/domain/array_knowledge.yaml`；私有实验知识通过 `ASDA_DOMAIN_KNOWLEDGE` 或 `--knowledge` 加载。
 - 真实执行仍走 V0.3.0 的 `ExecutionBackend`：`native_cli` 默认，`eprj3` 实验性；领域决策不直接生成走线。
 
+
+## V0.5.0-A Agent 核心层
+
+```text
+自然语言 → agent.parse_requirement_rules / requirement_from_text
+        → Requirement（显式值 / 默认假设 / 待确认）
+        → DecisionEngine（硬约束 + conditional / needs_confirmation / blocked）
+        → DesignPlan（domain.pipeline）
+        → native_cli / mock
+        → feedback.py（用户显式 overrides，最多 2 次）
+```
+
+- `agent.py` 保留旧 `parse_text_rules` / `spec_from_text`，新增 `parse_requirement_rules`、`requirement_from_text`、`evaluate_text`。LLM 只抽取用户明确说出的字段，不补造电阻、成本、帧率、板框或宿主能力。
+- `requirements.py` 统一 `requirement_from_mapping` 校验入口；`constraints.board_max_mm` 缺失时标 `unconfirmed`，只有 `accept_default_board: true` 才使用 50×35 mm；`output_overhead_ms` 缺失且存在 `min_fps` 时同样 `unconfirmed`。
+- `electrical.py` 的 `pending_reasons` 区分 `hard_failure`、`conditional`、`pending`；板框/输出开销属于工程可执行性前置条件，由候选逐项暴露，不整体短路决策。
+- `decision.py` 的 `needs_confirmation` 汇总所有候选 pending；未知宿主优先 `blocked`；评分使用 `digital_gpio_needed` 与完整 `output_fps`，`fps_basis=scan` 时才使用 `scan_fps`，`score_inputs` 保留审计字段。
+- `feedback.py` 的 `CorrectionLoop` 最多 2 次，只接受用户显式 overrides；每轮记录 Requirement、overrides、决策状态、反馈；不自动放宽硬约束、不加预算、不把失败工程标记为成功。
+- `cli.py` 的 `agent-run` 把证据写入 `--out` 根目录，真实工程写入 `--project-dir` 时间戳目录；`decide`/`decide-run` 失败时写 `feedback.json`，真实执行/重开失败不会静默返回成功。

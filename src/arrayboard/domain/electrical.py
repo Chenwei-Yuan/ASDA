@@ -85,6 +85,15 @@ class ElectricalResult:
         ]
 
     @property
+    def pending_reasons(self) -> list[str]:
+        """待确认项：约束本身没有证据就无法判定，既不是通过也不是硬失败。"""
+        return [
+            str(item["message"])
+            for item in self.checks.values()
+            if item.get("pending", False) and not item.get("ok", False)
+        ]
+
+    @property
     def failures(self) -> list[str]:
         """兼容旧调用：硬失败，不含待确认项。"""
         return self.hard_failures
@@ -195,19 +204,29 @@ def calculate(topology: Topology, req: Requirement) -> ElectricalResult:
         f"余量 {adc_headroom * 1000:.1f} mV",
     )
     if req.min_fps is not None:
-        fps_value = output_fps if output_fps is not None else scan_fps
-        fps_ok = fps_value + 1e-9 >= req.min_fps
-        if output_fps is None:
+        if req.fps_basis == "scan":
+            fps_ok = scan_fps + 1e-9 >= req.min_fps
+            fps_message = (
+                f"用户显式声明按扫描上限验收（fps_basis=scan）：扫描 {scan_fps:.2f} FPS，"
+                f"需求 ≥{req.min_fps:g} FPS；串口/USB 完整输出开销未计入，风险已记录"
+            )
+            check("fps", fps_ok, fps_message, hard=True, basis="scan_accepted")
+        elif output_fps is None:
+            # 没有 output_overhead_ms 时，扫描上限不是完整输出帧率，不能据此判定通过。
+            fps_ok = False
             fps_message = (
                 f"扫描上限 {scan_fps:.2f} FPS，需求 ≥{req.min_fps:g} FPS；"
-                "完整数据输出帧率未建模（串口/USB 开销待实测）"
+                "完整数据输出帧率未建模（缺少 output_overhead_ms，串口/USB 开销待实测），"
+                "不能用扫描上限冒充完整输出帧率；请提供 output_overhead_ms 或显式声明按扫描口试验收"
             )
+            check("fps", fps_ok, fps_message, hard=False, pending=True, basis="unmodelled")
         else:
+            fps_ok = output_fps + 1e-9 >= req.min_fps
             fps_message = (
                 f"扫描上限 {scan_fps:.2f} FPS；完整输出 {output_fps:.2f} FPS"
                 f"（+{req.output_overhead_ms:g} ms/帧），需求 ≥{req.min_fps:g} FPS"
             )
-        check("fps", fps_ok, fps_message, hard=True, basis="output" if output_fps is not None else "scan")
+            check("fps", fps_ok, fps_message, hard=True, basis="output")
     current_ok = supply_current_ma <= req.max_supply_ma
     check(
         "supply_current",
@@ -237,9 +256,12 @@ def calculate(topology: Topology, req: Requirement) -> ElectricalResult:
     if board_area is None:
         check(
             "mechanical",
-            True,
-            f"未提供板框上限；电极中心距 {req.pitch_mm:g} mm，器件占位约 {mechanical_load:.0f} mm²，未做机械排除",
+            False,
+            f"未提供板框上限（constraints.board_max_mm）：电极中心距 {req.pitch_mm:g} mm，"
+            f"器件占位约 {mechanical_load:.0f} mm²；既不能确认可容纳，也无法生成工程板框。"
+            "请提供 board_max_mm，或显式接受默认 50×35 mm（constraints.accept_default_board: true）",
             hard=False,
+            pending=True,
         )
     else:
         mech_ok = mechanical_util <= 1.0

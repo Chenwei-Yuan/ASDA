@@ -1,0 +1,21 @@
+# provider 模板：阿里云百炼（示例，不含任何密钥值）
+#
+# 百炼提供 OpenAI 兼容端点，因此复用同一套 provider 代码路径。
+# 端点与模型名以百炼控制台实际开通的为准；不要把密钥写进本文件。
+#
+# 用法与 OpenAI 模板一致：复制 -> 填 api_key_env / price / budget_yuan ->
+# 授权后 allow_paid 改 true -> 先看 llm_preflight.json 全绿 -> 再执行真实实验。
+
+provider: bailian
+model: qwen-plus               # 换成实际开通并要评估的模型名
+base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
+api_key_env: DASHSCOPE_API_KEY
+timeout_s: 60
+max_output_tokens: 1024
+temperature: 0
+budget_yuan: 0
+allow_paid: false
+max_retries: 1
+price:
+  input_per_million_cny: 0
+  output_per_million_cny: 0

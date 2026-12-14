@@ -15,6 +15,8 @@ from .knowledge import ALLOWED_KNOWLEDGE_CATEGORIES, DomainError
 
 DEFAULT_HOSTS_PATH = Path(__file__).resolve().parents[3] / "config" / "hosts.yaml"
 HOSTS_PATH_ENV = "ASDA_HOSTS_CONFIG"
+# 旧规格解析器的默认板框；只有用户在需求中明确接受默认板框时才使用。
+DEFAULT_BOARD_MAX_MM = (50.0, 35.0)
 
 
 PRIORITY_KEYS = ("cost", "performance", "gpio", "simplicity", "evidence")
@@ -51,7 +53,9 @@ class Requirement:
     require_evidence: str
     board_max_mm: tuple[float, float] | None = None
     mechanical_hard: bool = False
+    board_default_accepted: bool = False
     output_overhead_ms: float | None = None
+    fps_basis: str = "output"
     adc_pin: str = "A0"
     host_valid: bool = True
     host_issues: tuple[str, ...] = ()
@@ -69,6 +73,58 @@ class Requirement:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+    def to_mapping(self) -> dict[str, Any]:
+        """把当前需求还原成可再次校验的映射。
+
+        只写回“显式给出”的字段；默认假设、宿主能力默认值和未确认项继续省略，
+        让 ``requirement_from_mapping`` 重新推导。这样 CorrectionLoop 不会把
+        上一次的默认值误当成用户确认值，也不会保留过期的 host_valid/unconfirmed。
+        """
+        sources = self.parameter_sources
+        raw: dict[str, Any] = {
+            "name": self.name,
+            "title": self.title,
+            "array": {"rows": self.rows, "cols": self.cols},
+            "host": {"board": self.host_board},
+            "constraints": {},
+            "priorities": dict(self.priorities),
+        }
+        if sources.get("array.pitch_mm") == "explicit":
+            raw["array"]["pitch_mm"] = self.pitch_mm
+        for field_name, source_key in (
+            ("supply_v", "host.supply_v"),
+            ("logic_v", "host.logic_v"),
+            ("adc_bits", "host.adc_bits"),
+            ("adc_vref", "host.adc_vref"),
+            ("gpio_available", "host.gpio_available"),
+            ("adc_channels", "host.adc_channels"),
+            ("adc_pin", "host.adc_pin"),
+        ):
+            if sources.get(source_key) == "explicit":
+                raw["host"][field_name] = getattr(self, field_name)
+        for field_name, source_key in (
+            ("max_cost_cny", "constraints.max_cost_cny"),
+            ("min_fps", "constraints.min_fps"),
+            ("settle_us", "constraints.settle_us"),
+            ("output_overhead_ms", "constraints.output_overhead_ms"),
+            ("r_rest_kohm", "constraints.r_rest_kohm"),
+            ("r_press_kohm", "constraints.r_press_kohm"),
+            ("r_ref_kohm", "constraints.r_ref_kohm"),
+            ("max_supply_ma", "constraints.max_supply_ma"),
+            ("require_evidence", "constraints.require_evidence"),
+        ):
+            if sources.get(source_key) == "explicit":
+                raw["constraints"][field_name] = getattr(self, field_name)
+        if sources.get("constraints.fps_basis") == "explicit":
+            raw["constraints"]["fps_basis"] = self.fps_basis
+        if self.mechanical_hard:
+            raw["constraints"]["mechanical_hard"] = True
+        if self.board_default_accepted:
+            raw["constraints"]["accept_default_board"] = True
+        elif sources.get("constraints.board_max_mm") == "explicit" and self.board_max_mm is not None:
+            raw["constraints"]["board_max_mm"] = list(self.board_max_mm)
+        return raw
 
 
 def _as_number(value: Any, field_name: str) -> float:
@@ -94,8 +150,13 @@ def load_requirement(path: str | Path) -> Requirement:
         raw = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeError, yaml.YAMLError) as exc:
         raise DomainError(f"需求 YAML 解析失败：{exc}") from exc
+    return requirement_from_mapping(raw, source=str(path))
+
+
+def requirement_from_mapping(raw: Any, *, source: str = "<mapping>") -> Requirement:
+    """唯一的需求校验入口：YAML 文件与自然语言抽取都走这里，不另开第二套规则。"""
     if not isinstance(raw, dict):
-        raise DomainError("需求文件顶层必须是映射")
+        raise DomainError(f"需求顶层必须是映射（来源：{source}）")
 
     array = raw.get("array")
     host = raw.get("host")
@@ -178,7 +239,7 @@ def load_requirement(path: str | Path) -> Requirement:
         "host.gpio_available",
     )
     adc_channels = _as_int(
-        pick(host, "adc_channels", len(host_adc),
+        pick(host, "adc_channels", len(host_adc) if profile else 1,
              "host.adc_channels", missing="host_capacity" if profile else "unconfirmed"),
         "host.adc_channels",
     )
@@ -198,16 +259,29 @@ def load_requirement(path: str | Path) -> Requirement:
     sources["constraints.min_fps"] = "explicit" if min_fps_raw is not None else "assumption"
     if min_fps is not None and min_fps <= 0:
         raise DomainError("constraints.min_fps 必须为正数")
+    output_raw = constraints.get("output_overhead_ms")
+    output_overhead = None if output_raw is None else _as_number(output_raw, "constraints.output_overhead_ms")
+    if output_overhead is not None and output_overhead < 0:
+        raise DomainError("constraints.output_overhead_ms 不能为负数")
+    # min_fps 指完整数据输出帧率；没有输出开销时该约束不可验证，记为 unconfirmed，
+    # 由 electrical 的 pending 检查降级为待确认，不允许拿扫描上限顶替。
+    if output_raw is not None:
+        sources["constraints.output_overhead_ms"] = "explicit"
+    elif min_fps is not None:
+        sources["constraints.output_overhead_ms"] = "unconfirmed"
+    else:
+        sources["constraints.output_overhead_ms"] = "assumption"
     settle_raw = constraints.get("settle_us")
     settle_us = None if settle_raw is None else _as_number(settle_raw, "constraints.settle_us")
     sources["constraints.settle_us"] = "explicit" if settle_raw is not None else "assumption"
     if settle_us is not None and settle_us <= 0:
         raise DomainError("constraints.settle_us 必须为正数")
-    output_raw = constraints.get("output_overhead_ms")
-    output_overhead = None if output_raw is None else _as_number(output_raw, "constraints.output_overhead_ms")
-    sources["constraints.output_overhead_ms"] = "explicit" if output_raw is not None else "assumption"
-    if output_overhead is not None and output_overhead < 0:
-        raise DomainError("constraints.output_overhead_ms 不能为负数")
+    # min_fps 默认指完整数据输出帧率；只有用户显式声明 fps_basis: scan 时才允许
+    # 用扫描上限作为验收口径，并把该口径记入 parameter_sources 供审计。
+    fps_basis = str(constraints.get("fps_basis", "output")).strip().lower()
+    sources["constraints.fps_basis"] = "explicit" if "fps_basis" in constraints else "assumption"
+    if fps_basis not in {"output", "scan"}:
+        raise DomainError(f"constraints.fps_basis 只支持 output/scan，当前为 {fps_basis!r}")
 
     r_rest = _as_number(
         pick(constraints, "r_rest_kohm", 18, "constraints.r_rest_kohm", missing="unconfirmed"),
@@ -239,11 +313,19 @@ def load_requirement(path: str | Path) -> Requirement:
     if require_evidence not in {"none", "design_docs", "design_reviewed", "hardware_partial", "eda_validated"}:
         raise DomainError(f"constraints.require_evidence 不合法：{require_evidence!r}")
 
+    accept_default_board = constraints.get("accept_default_board", False)
+    if not isinstance(accept_default_board, bool):
+        raise DomainError("constraints.accept_default_board 必须是布尔值")
+
     board_raw = constraints.get("board_max_mm")
     board_max: tuple[float, float] | None
     if board_raw is None:
-        board_max = None
-        sources["constraints.board_max_mm"] = "assumption"
+        if accept_default_board:
+            board_max = DEFAULT_BOARD_MAX_MM
+            sources["constraints.board_max_mm"] = "default_accepted"
+        else:
+            board_max = None
+            sources["constraints.board_max_mm"] = "unconfirmed"
     elif isinstance(board_raw, (list, tuple)) and len(board_raw) == 2:
         board_max = (
             _as_number(board_raw[0], "constraints.board_max_mm[0]"),
@@ -281,7 +363,12 @@ def load_requirement(path: str | Path) -> Requirement:
         if not profile.get("plannable", True):
             host_issues.append(f"宿主 {board} 只有能力模型，不能生成 DesignPlan")
 
-    unconfirmed = tuple(sorted(k for k, v in sources.items() if v == "unconfirmed"))
+    # 板框与输出开销属于“工程可执行性”前置条件，由 electrical 的 pending 检查逐候选暴露，
+    # 不在这里整体短路，以便决策仍能给出各拓扑的确定性数值。
+    deferred_pending = {"constraints.board_max_mm", "constraints.output_overhead_ms"}
+    unconfirmed = tuple(
+        sorted(k for k, v in sources.items() if v == "unconfirmed" and k not in deferred_pending)
+    )
     host_valid = not host_issues and not any(
         name in {"host.supply_v", "host.logic_v", "host.adc_bits", "host.adc_vref",
                  "host.gpio_available", "host.adc_channels"} and src == "unconfirmed"
@@ -326,7 +413,9 @@ def load_requirement(path: str | Path) -> Requirement:
         require_evidence=require_evidence,
         board_max_mm=board_max,
         mechanical_hard=mechanical_hard,
+        board_default_accepted=accept_default_board and board_raw is None,
         output_overhead_ms=output_overhead,
+        fps_basis=fps_basis,
         adc_pin=adc_pin,
         host_valid=host_valid,
         host_issues=tuple(host_issues),
