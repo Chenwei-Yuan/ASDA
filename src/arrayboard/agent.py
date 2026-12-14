@@ -80,11 +80,25 @@ def _number(pattern: str, text: str) -> float | None:
     return float(match.group(1)) if match else None
 
 
+_SIZE_PATTERN = re.compile(r"(\d{1,2})\s*[xX×*]\s*(\d{1,2})")
+_BOARD_CUES = ("板框", "外形", "外廓", "尺寸", "板子", "PCB")
+_UNIT_AFTER = re.compile(r"^\s*(mm|毫米|millimeter)", re.IGNORECASE)
+
+
+def _is_board_dimension(text: str, start: int, end: int) -> bool:
+    """板框尺寸不是阵列规模。实测反例：只说“板框45×30mm”时，旧逻辑把它当成阵列。"""
+    if _UNIT_AFTER.match(text[end:]):
+        return True
+    return any(cue in text[max(0, start - 6):start] for cue in _BOARD_CUES)
+
+
 def _array_size(text: str) -> tuple[int, int]:
     rows = cols = None
-    m = re.search(r"(\d{1,2})\s*[xX×*]\s*(\d{1,2})", text)
-    if m:
-        rows, cols = int(m.group(1)), int(m.group(2))
+    for match in _SIZE_PATTERN.finditer(text):
+        if _is_board_dimension(text, match.start(), match.end()):
+            continue
+        rows, cols = int(match.group(1)), int(match.group(2))
+        break
     if rows is None:
         r = _first_int(r"(\d{1,2})\s*行", text)
         c = _first_int(r"(\d{1,2})\s*列", text)
