@@ -10,6 +10,20 @@
 | `llm_mock_v060.yaml` | Mock provider，无密钥，预算 0 |
 | `budget_plan.md` | 按冻结案例估算的付费预算建议 |
 | `go_no_go.md` | 付费 LLM 实验与 E02 的 GO/NO-GO 清单 |
+| `providers/*.example.yaml` | 两家 provider 的模板（无密钥、`allow_paid: false`，误跑会被门禁拒绝） |
+| `multimodel_plan.md` | 多模型对比矩阵、执行顺序与当前状态（真实数据尚未产生） |
+
+## 脱敏记录与对比工具
+
+| 命令 | 产出 |
+|---|---|
+| `python scripts/export_decision_trace.py --run <run目录> --out docs/records/<日期>_需求理解决策轨迹_脱敏.md` | 逐例轨迹（需求→解析→决策→计划→阻断理由） |
+| `python scripts/compare_llm_runs.py --run a=<dir> --run b=<dir> --out docs/records/<日期>_运行对比.md` | 指标表 + 逐例差异，自动识别旧/新结果字段 |
+
+已生成的记录（`docs/evidence/` 被 .gitignore 排除，公开记录统一放 `docs/records/`）：
+
+- `docs/records/2026-12-14_需求理解决策轨迹_脱敏.md`（源：`build/v060/llm_eval/mock_gatefix`，真实调用 0 次）
+- `docs/records/2026-12-14_重复运行一致性.md`（同配置两次运行，11 例判定一致）
 
 ## Mock 运行
 
