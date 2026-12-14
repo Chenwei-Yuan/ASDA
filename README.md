@@ -3,6 +3,17 @@
 > 阵列感知硬件研发智能体 · 嘉立创EDA「AI驱动硬件开发工具生态热身赛」参赛项目
 >
 > 统一参赛话题：#嘉立创EDA AI生态热身赛
+>
+> English summary for reviewers: [README.en.md](README.en.md)
+
+![CI](https://github.com/Chenwei-Yuan/ASDA/actions/workflows/ci.yml/badge.svg)
+![version](https://img.shields.io/badge/version-V0.4.1-blue)
+![tests](https://img.shields.io/badge/pytest-86%20passed%2C%203%20skipped-brightgreen)
+![license](https://img.shields.io/badge/license-MIT-green)
+
+![16×16 阵列板 PCB（ASDA 在嘉立创EDA专业版内自动布局布线后的真实结果）](docs/images/hero_16x16_pcb.png)
+
+*16×16 触觉阵列板，ASDA 自动生成的成品 PCB（顶层铜箔红、底层蓝）。板框 65×45 mm，两层，635 走线 / 125 过孔 / 45 个网络全部单岛，DRC 0 违规，独立重开一致（V0.2.2 真实运行，`16x16_nano.yaml`）。*
 
 ASDA 面向阵列感知采集板（电阻式触觉阵列、传感器矩阵等）的重复性工程设计：把阵列规模、宿主板、板框和接口约束，转换为可打开、可检查、可复现的嘉立创EDA专业版工程，并以网表、DRC、铜箔连通性和独立重开结果作为交付判据。
 
@@ -191,6 +202,10 @@ $env:LCEDA_CLI = 'D:/lceda-pro/lceda-pro.exe'
 | T1 | [4×4](specs/04x04_nano.yaml) | 2 | 1 个 1×8 公针 | 17 / 48 | 网表零差异、原理图 DRC 0、PCB DRC 0、飞线 0、全部网络单岛、重开一致 |
 | T2 | [8×8](specs/08x08_nano.yaml) | 2 | 2 个 1×8 母座 | 25 / 64 | 同上；V0.2.3 额外要求工程格式 0 error、制造元数据齐全 |
 | T3 | [16×16](specs/16x16_nano.yaml) | 4 | 4 个 1×8 公针 | 45 / 128 | 网表零差异、原理图 DRC 0、PCB DRC 0、飞线 0、全部网络单岛、重开一致 |
+
+![三案例 PCB 实测：4×4、8×8、16×16，均由 ASDA 自动布线并导出](docs/images/three_cases_pcb.png)
+
+*左：4×4（V0.4.1 运行）；中：8×8（V0.3.0 `native_cli`）；右：16×16（V0.2.2）。三张图均来自真实 EDA 会话的 `pcb_routed.png`，只做了同区域裁剪与等比拼接，未改动画布内容。*
 
 实测布线结果：
 
