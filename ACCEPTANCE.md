@@ -256,3 +256,22 @@ V0.1 通过的范围是原理图生成。PCB 文档为编辑器模板，PCB 布�
 | V070-09 | 边界 | PASS | 未新增付费调用、未启动 E02、未重跑真实 EDA 布线、未打板/下单、未推送 GitHub、未扩展新功能 |
 
 公开仓库不包含 `build/`、账本原始 JSON 与调用日志；对账与回放的输入路径写在两份记录正文里，本机可复算。
+
+# V0.7.0 最终验收收口（2026-12-14 深夜，离线冻结）
+
+基线 `37b4b32`。ChatGPT 独立环境验收 238 passed / 1 skipped；本机独立复跑 **240 passed / 6 skipped**（差异只在 skip 口径，见 V071-07）。本节只做收口，不扩展功能。
+
+| 编号 | 项目 | 结果 | 证据 |
+|---|---|---|---|
+| V071-01 | 完整流程回放模式 | PASS | `scripts/replay_llm_runs.py --mode full`：用历史响应依次执行现行 `preflight` → `source_guard` → 决策 → 计划；与 `--mode decision`（只跑判定层）分两节报告，不合并、不取平均 |
+| V071-02 | 回放局限如实记录 | PASS | 历史 `raw` 是来源审计**之后**的版本（网关未保存原始响应），full 模式等于审计施加两次。C01 的 `fps_basis` 因此稳定落进待确认，计划 4/5；报告写明这是回放假象，不是模型错误，也不是回归 |
+| V071-03 | C01 缺 `fps_basis` 分类核实 | PASS（记录不改） | `SYSTEM_PROMPT_REQUIREMENT` 的 constraints schema 不含 `fps_basis`/`require_evidence`/`mechanical_hard`，这三个只由规则从原文派生；模型“缺”它们是必然。判定为伪待确认，属评分口径问题。修改需动提示词并重跑付费实验，超出离线收口边界，故本轮只记录 |
+| V071-04 | C16 缺规模分类修正确认 | PASS（已修） | 原文未给规模时：模型省略 `array` → 合规省略，判 `needs_confirmation`；模型自填 → 剔除并留痕（`removed_fields` 记 `user_text_absent`），判 `needs_confirmation`，编造值不进 Requirement。原文给了规模而模型漏掉/给错 → 仍抛 `SourceGuardError` / 阻断。反例 `tests/test_array_absence_policy_v070.py` 4 例 |
+| V071-05 | 待确认计数口径 | PASS（已修） | 旧代码“缺规模”分支 `decision_status=needs_confirmation` 却把 `outcome` 记成 `semantic_block`，`confirmation_correct` 按 `outcome` 统计，恒少算一例（3/4）。改为 outcome 跟随状态；规则解析器 `_classify_rule_error` 同改 |
+| V071-06 | 三家模型复测核对 | PASS | 判定层回放：三家均 55/56 字段、7/7 硬阻断、4/4 待确认、0 错误放行、5/5 计划；kimi 的 C13 `validation_error→blocked`、C16 `selected→needs_confirmation` 被纠正，qwen/dsv 零变化。完整流程回放：同前三项，计划 4/5、误阻断 1（原因仅 C01 伪待确认） |
+| V071-07 | 全量离线回归 | PASS | `PYTHONPATH=src`、`LCEDA_CLI` 指向不存在路径：**240 passed / 6 skipped**，0 failed。6 个 skip 是需要真实 EDA 会话/串口的用例，离线不可执行，不是失败 |
+| V071-08 | 负面实验结论保留 | PASS | 17 例上规则基线 100%（56/56）已不低于三家模型 98.21%（55/56）；模型唯一失分字段 `fps_basis` 属提示词未定义。**无法证明 LLM 在本案例集有增量价值**的科学结论写入回放记录、17 例记录与本表，未因集成完成而删除 |
+| V071-09 | 边界与冻结 | PASS | 无新增付费调用、未启动 E02、未重跑真实 EDA 布线、未打板/下单、未推送 GitHub、未新增功能。离线工具链冻结于本次本地提交（见文末冻结行） |
+
+冻结说明：本轮之后不再对 V0.7.0 离线工具链做功能改动；后续如需改动，先解冻并在新记录中列明理由、影响面与回归命令。唯一候选分支为 `feature/v0.7.0-integration`，其余分支仅作证据。
+

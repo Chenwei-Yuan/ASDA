@@ -143,7 +143,9 @@ def test_model_omitting_array_is_needs_confirmation_not_error():
     )
     assert status == "needs_confirmation"
     assert topology is None and plan_ok is False
-    assert outcome == "semantic_block"
+    # V0.7.0 收口：outcome 必须与决策状态一致。旧断言写 semantic_block，
+    # 会让 confirmation_correct 恒少算一例（真实复现为 3/4），属计数口径 bug。
+    assert outcome == "needs_confirmation"
     assert error is None
     assert reasons and "阵列规模" in reasons[0]
 
@@ -163,4 +165,5 @@ def test_null_rows_is_needs_confirmation_too():
     )
     assert status == "needs_confirmation"
     assert plan_ok is False and error is None
-    assert outcome == "semantic_block"
+    # 同上：待确认的 outcome 不得记成 semantic_block。
+    assert outcome == "needs_confirmation"

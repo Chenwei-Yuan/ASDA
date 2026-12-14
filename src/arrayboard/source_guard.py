@@ -806,30 +806,45 @@ def sanitize_model_mapping(
         return data, audit
 
     array = data.get("array")
+    text_has_size = "array.rows" in claims and "array.cols" in claims
     if not isinstance(array, dict):
-        raise SourceGuardError("模型输出缺少 array 映射")
-    for key in list(array):
-        if key not in {"rows", "cols", "pitch_mm"}:
-            _remove(audit, f"array.{key}", array.pop(key), "unknown_field")
-    try:
-        rows = int(array.get("rows"))
-        cols = int(array.get("cols"))
-    except (TypeError, ValueError):
-        raise SourceGuardError("模型输出的阵列 rows/cols 不是整数") from None
-    if "array.rows" not in claims or "array.cols" not in claims:
-        raise SourceGuardError("用户原文没有唯一阵列规模，模型不得自行补造")
-    if rows != claims["array.rows"] or cols != claims["array.cols"]:
-        _raise_mismatch(
-            audit,
-            "array.rows/cols",
-            [rows, cols],
-            [claims["array.rows"], claims["array.cols"]],
-            f"阵列规模与原文不一致：模型={rows}×{cols}，"
-            f"原文={claims['array.rows']}×{claims['array.cols']}",
-        )
-    audit["grounded_fields"].extend(["array.rows", "array.cols"])
-
-    _check_number(array, "pitch_mm", "array.pitch_mm", claims, audit, "阵列间距")
+        if text_has_size:
+            # 原文明确给了规模、模型却整块漏掉：这是漏抽，必须报错。
+            raise SourceGuardError("用户原文给了阵列规模，模型输出缺少 array 映射")
+        # 原文没给规模、模型也没给：提示词本来就要求“说不出的字段直接省略”，
+        # 这是合规省略。交给判定层按“缺关键信息”判 needs_confirmation，
+        # 不能在这里记成来源审计失败（那会把该问用户的问题写成模型违规）。
+        audit["array_omitted"] = "model_omitted_user_unspecified"
+        data.pop("array", None)
+    else:
+        for key in list(array):
+            if key not in {"rows", "cols", "pitch_mm"}:
+                _remove(audit, f"array.{key}", array.pop(key), "unknown_field")
+        if not text_has_size:
+            # 原文没说规模，模型自己补了一份：不采信、不报错、整块剔除，
+            # 由判定层返回“需用户补充阵列规模”。编造值绝不进入 Requirement。
+            for key in ("rows", "cols", "pitch_mm"):
+                if key in array:
+                    _remove(audit, f"array.{key}", array.pop(key), "user_text_absent")
+            data.pop("array", None)
+            audit["array_omitted"] = "fabricated_size_removed"
+        else:
+            try:
+                rows = int(array.get("rows"))
+                cols = int(array.get("cols"))
+            except (TypeError, ValueError):
+                raise SourceGuardError("模型输出的阵列 rows/cols 不是整数") from None
+            if rows != claims["array.rows"] or cols != claims["array.cols"]:
+                _raise_mismatch(
+                    audit,
+                    "array.rows/cols",
+                    [rows, cols],
+                    [claims["array.rows"], claims["array.cols"]],
+                    f"阵列规模与原文不一致：模型={rows}×{cols}，"
+                    f"原文={claims['array.rows']}×{claims['array.cols']}",
+                )
+            audit["grounded_fields"].extend(["array.rows", "array.cols"])
+            _check_number(array, "pitch_mm", "array.pitch_mm", claims, audit, "阵列间距")
 
     host = data.get("host")
     if host is not None and not isinstance(host, dict):
@@ -966,6 +981,10 @@ def sanitize_model_mapping(
                     _remove(audit, f"priorities.{key}", priorities.pop(key), "unknown_field")
 
     # 双向完整性：原文明确、模型没有给出的字段进入待确认，不补默认值。
+    # 已知不对称：`fps_basis` / `require_evidence` / `mechanical_hard` 只由规则从原文派生，
+    # 不在 SYSTEM_PROMPT_REQUIREMENT 的 schema 里，模型永远“缺”这三个字段，
+    # 会把带“按扫描 FPS 验收”的需求稳定推成待确认。这是提示词与守卫不对称造成的
+    # 伪待确认，已在 V0.7.0 验收报告记录；改它需要动提示词并重跑付费实验，本轮不改。
     pending: list[str] = []
     for path in claims:
         if _get_path(data, path) is _MISSING:

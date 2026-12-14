@@ -237,7 +237,9 @@ def _decision_and_plan(
             "array" in message_lower or "rows" in message_lower or "cols" in message_lower
         ):
             message = f"需求未给出阵列规模，输出也未给出（{exc}）；需用户补充唯一规模后再计算"
-            return None, "needs_confirmation", None, False, [message], None, OUTCOME_SEMANTIC_BLOCK
+            # outcome 必须跟随决策状态：needs_confirmation 不是语义阻断。
+            # 旧版返回 OUTCOME_SEMANTIC_BLOCK，使“待确认正确”统计恒少一例。
+            return None, "needs_confirmation", None, False, [message], None, OUTCOME_NEEDS_CONFIRMATION
         # 原文明确给了超出支持范围的规模（kimi-k2.6 在 C13 如实返回 32×32）：这是需求
         # 本身不可行，不是模型输出非法，不能记成 validation_error——那样会让“该阻断的
         # 案例”被算成解析失败，掩盖真实处置。
@@ -407,7 +409,14 @@ def _run_rules(case: dict[str, Any], config_dir: Path) -> GroupRun:
             blocking_reasons=[error] if error else [],
             error=None,
             error_code=error_code,
-            outcome=OUTCOME_SEMANTIC_BLOCK,
+            # 分类为“缺信息待确认”的规则失败，outcome 也必须是 needs_confirmation。
+            # 旧版一律记 semantic_block，导致 confirmation_correct 少算一例（3/4），
+            # 与决策状态本身矛盾；这是计数口径 bug，不是门禁放宽。
+            outcome=(
+                OUTCOME_NEEDS_CONFIRMATION
+                if status == "needs_confirmation"
+                else OUTCOME_SEMANTIC_BLOCK
+            ),
             latency_ms=latency_ms,
             usage={"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0, "source": "none"},
             cost_yuan=0.0,
