@@ -289,4 +289,4 @@ V0.1 通过的范围是原理图生成。PCB 文档为编辑器模板，PCB 布�
 回归命令（公开仓库干净克隆，CPython 3.12 全新 venv）：
 `pwsh -File scripts/setup.ps1` → `pwsh -File scripts/test.ps1 -Offline -Arguments @('-q')` → `python -X utf8 -m pytest -q`
 
-回归结果（2026-12-29 实测）：离线脚本 **238 passed / 5 skipped / 0 failed**；全量 pytest **238 passed / 8 skipped / 0 failed**（私有完整环境保留的 2 项 E02 用例照旧执行）。详见 `../../05_宣传与参赛资料/C01_ASDA参赛合规终审报告.md`。
+回归结果（2026-12-29 实测，公开克隆 + 全新 venv）：离线脚本 **238 passed / 5 skipped / 0 failed**；全量 pytest 在无 EDA 会话时 **238 passed / 8 skipped / 0 failed**，在本机已连接嘉立创EDA专业版 4.1.128 会话时 3 项真实原理图用例实际运行并通过（**241 passed / 5 skipped / 0 failed**，216.03 s）。私有完整环境保留的 2 项 E02 用例照旧执行。详见 `../../05_宣传与参赛资料/C01_ASDA参赛合规终审报告.md`。

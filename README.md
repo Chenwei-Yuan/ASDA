@@ -92,7 +92,7 @@ ASDA 面向阵列感知采集板（电阻式触觉阵列、传感器矩阵等）
 - **真实 PCB 生成与布局。** 建立 Board 关联、导入器件与网络、按板框和 Nano 机械约束计算初始布局，核对焊盘、网络、板框闭合与铜层数。
 - **自动布线调用与独立验收。** 调用编辑器官方自动布线引擎，按 `PWR / GND / ADC / ADDR / ELECTRODE` 分类给定优先级和层方向，失败时按阶梯重试；布线后按真实焊盘形状和线宽重建铜箔，检查逐网单岛、跨网接触和游离铜。
 - **工程闭环验收。** 网表逐网络差异、BOM 双源核对、原理图/PCB DRC、磁盘落盘记录数核对、独立会话重开比对，全部有结构化输出。
-- **离线回归测试。** 不依赖 EDA 的测试可通过 `scripts/test.ps1 -Offline` 运行。公开仓库干净克隆中为 **238 passed / 5 skipped**（脚本忽略 3 项真实 EDA 用例；另有 2 项 E02 门禁用例因依赖私有基准文件条件跳过）；全量 `pytest -q` 为 238 passed / 8 skipped。私有完整环境中 2 项 E02 门禁用例通过，全量 240 passed / 6 skipped（V0.5.0-J1 为 132，V0.6.x 增补门禁与策略测试，V0.7.0 再增付费门禁绕过与判定守卫反例）。
+- **离线回归测试。** 不依赖 EDA 的测试可通过 `scripts/test.ps1 -Offline` 运行。公开仓库干净克隆中为 **238 passed / 5 skipped**（脚本忽略 3 项真实 EDA 用例；另有 2 项 E02 门禁用例因依赖私有基准文件条件跳过）；全量 `pytest -q` 在无 EDA 会话时为 238 passed / 8 skipped，若本机已连接嘉立创EDA会话则 3 项真实原理图用例实际运行并通过（241 passed / 5 skipped，约 3.5 分钟）。私有完整环境中 2 项 E02 门禁用例通过，全量 240 passed / 6 skipped（V0.5.0-J1 为 132，V0.6.x 增补门禁与策略测试，V0.7.0 再增付费门禁绕过与判定守卫反例）。
 - **阵列领域决策（受限）。** 读取公开知识库与需求 YAML，按容量、GPIO、供电/逻辑/ADC、分压量程、帧预算、成本、板框占位做确定性计算；只允许 `cd4051_single`、`cd4051_banked` 进入选择，`cd4067_divider`、`advanced_tia` 仅作候选并明确阻塞。
 - **自然语言入口（V0.5.0-A）。** 规则解析可把完整中文需求转成 `Requirement`，再进入领域决策和 DesignPlan；可选 `--llm` 只用于需求抽取，不参与电气数值、拓扑评分或布局决策。信息不足时返回 `needs_confirmation` 和具体待确认字段，不编造阻值、FPS、成本或宿主能力。
 - **有限纠错（V0.5.0-A）。** `CorrectionLoop` 最多 2 次，只接受用户显式给出的 overrides；每轮记录 Requirement、overrides、决策状态和反馈，不自动放宽硬约束、不自动加预算、不把失败工程标记为成功。
@@ -144,7 +144,7 @@ cd ASDA
 .\scripts\test.ps1 -Offline -Arguments @('-q')
 ```
 
-公开仓库干净克隆中为 **238 passed / 5 skipped**（`scripts/test.ps1 -Offline` 会忽略 3 项真实 EDA 用例；另有 2 项依赖私有 E02 基准文件的门禁用例条件跳过）。直接运行 `python -m pytest -q` 为 238 passed / 8 skipped。只做规划或 Mock 回归也可以直接使用项目解释器：
+公开仓库干净克隆中为 **238 passed / 5 skipped**（`scripts/test.ps1 -Offline` 会忽略 3 项真实 EDA 用例；另有 2 项依赖私有 E02 基准文件的门禁用例条件跳过）。直接运行 `python -m pytest -q` 在无 EDA 会话时为 238 passed / 8 skipped；若本机已连接嘉立创EDA会话，3 项真实原理图用例会实际运行并通过（241 passed / 5 skipped）。只做规划或 Mock 回归也可以直接使用项目解释器：
 
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 -m arrayboard plan specs/16x16_nano.yaml
