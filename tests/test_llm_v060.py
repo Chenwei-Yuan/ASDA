@@ -80,6 +80,17 @@ def _response(content: str, prompt_tokens: int = 100, completion_tokens: int = 5
     }
 
 
+def _stepped_clock(step_s: float):
+    """步进时钟：每次读取前进固定秒数，让耗时统计可复现，不依赖真实墙钟。"""
+    state = {"t": 0.0}
+
+    def tick() -> float:
+        state["t"] += step_s
+        return state["t"]
+
+    return tick
+
+
 def test_mock_experiment_is_offline_and_reports_gap(tmp_path):
     raw = MOCK_CONFIG.read_text(encoding="utf-8")
     assert "sk-" not in raw
@@ -88,6 +99,9 @@ def test_mock_experiment_is_offline_and_reports_gap(tmp_path):
         tmp_path,
         config=LLMConfig.from_mapping({"provider": "mock", "model": "mock-requirement-v1"}),
         mode="mock",
+        # 规则组注入 1 ms/次、模型组注入 4 ms/次的步进时钟，替代易抖动的墙钟排序断言。
+        rules_timer=_stepped_clock(0.001),
+        llm_timer=_stepped_clock(0.004),
     )
     assert result["meta"]["mode"] == "mock"
     assert result["meta"]["real_calls"] == 0
@@ -100,6 +114,8 @@ def test_mock_experiment_is_offline_and_reports_gap(tmp_path):
     # 组间差异改在延迟上验证，避免用一个不成立的断言继续假装有增益。
     assert a["field_accuracy"] == 1.0
     assert a["field_accuracy"] == b["field_accuracy"]
+    assert a["avg_latency_ms"] == pytest.approx(1.0)
+    assert b["avg_latency_ms"] == pytest.approx(4.0)
     assert b["avg_latency_ms"] > a["avg_latency_ms"]
     # V0.6.1 起规则解析也先过确定性 preflight：C07 矛盾阵列、C09 不支持架构
     # 不再被规则硬选一个数字；V0.7.0 又把文本层冲突检测接进规则组，因此 A 的

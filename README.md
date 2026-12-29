@@ -127,6 +127,7 @@ V0.5.0-A 闭环回归（2026-12-11，最终提交 `c187061`）：同一段中文
 - CPython 3.12.x（实测 3.12.14）
 - 嘉立创EDA专业版 4.1.126 或以上（仅真实 EDA 链路需要）
 - 依赖锁定在 [requirements.txt](requirements.txt)，核心依赖为 PyYAML，测试使用 pytest
+- 包版本：`pyproject.toml` 与 `arrayboard.__version__` 均为 `0.7.0`，与本文档及 `ACCEPTANCE.md` 的对外版本一致
 
 ### 初始化
 

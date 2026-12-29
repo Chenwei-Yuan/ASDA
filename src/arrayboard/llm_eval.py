@@ -16,7 +16,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import yaml
 
@@ -356,8 +356,11 @@ def _classify_rule_error(message: str) -> tuple[str, str] | None:
     return None
 
 
-def _run_rules(case: dict[str, Any], config_dir: Path) -> GroupRun:
-    started = time.perf_counter()
+def _run_rules(
+    case: dict[str, Any], config_dir: Path, *, timer: Callable[[], float] = time.perf_counter
+) -> GroupRun:
+    # timer 默认取真实单调时钟；测试可注入步进时钟，使耗时口径可重复而不改变统计语义。
+    started = timer()
     error: str | None = None
     error_code: str | None = None
     raw: dict[str, Any] | None = None
@@ -389,7 +392,7 @@ def _run_rules(case: dict[str, Any], config_dir: Path) -> GroupRun:
         error = str(exc)
         error_code = "RULES_DOMAIN"
         fallback = OUTCOME_VALIDATION_ERROR
-    latency_ms = round((time.perf_counter() - started) * 1000, 3)
+    latency_ms = round((timer() - started) * 1000, 3)
 
     if classified is not None and raw is None:
         status, error_code = classified
@@ -462,8 +465,10 @@ def _run_rules(case: dict[str, Any], config_dir: Path) -> GroupRun:
     )
 
 
-def _run_llm(case: dict[str, Any], gate: LLMGate, config_dir: Path) -> GroupRun:
-    started = time.perf_counter()
+def _run_llm(
+    case: dict[str, Any], gate: LLMGate, config_dir: Path, *, timer: Callable[[], float] = time.perf_counter
+) -> GroupRun:
+    started = timer()
     error: str | None = None
     error_code: str | None = None
     raw: dict[str, Any] | None = None
@@ -536,7 +541,7 @@ def _run_llm(case: dict[str, Any], gate: LLMGate, config_dir: Path) -> GroupRun:
         fallback = OUTCOME_INTERNAL_ERROR
         error = f"{type(exc).__name__}: {exc}"
         error_code = "INTERNAL"
-    latency_ms = round((time.perf_counter() - started) * 1000, 3)
+    latency_ms = round((timer() - started) * 1000, 3)
     requirement, status, topology, plan_ok, reasons, plan_error, outcome = _decision_and_plan(
         raw,
         source=f"case:{case['id']}:llm",
@@ -823,6 +828,8 @@ def run_experiment(
     paid_authorized: bool = False,
     transport: Transport | None = None,
     case_ids: list[str] | None = None,
+    rules_timer: Callable[[], float] = time.perf_counter,
+    llm_timer: Callable[[], float] = time.perf_counter,
 ) -> dict[str, Any]:
     cases_path = Path(cases_path)
     raw_bytes = cases_path.read_bytes()
@@ -896,11 +903,11 @@ def run_experiment(
         config_dir = Path(__file__).resolve().parents[2] / "config"
         # 规则组完全本地且有确定性，先跑完整组；模型组按顺序执行，遇到
         # 网络/协议/预算/门禁/计划异常立即停止，保留已完成记录。
-        a_rows: list[GroupRun] = [_run_rules(case, config_dir) for case in cases]
+        a_rows: list[GroupRun] = [_run_rules(case, config_dir, timer=rules_timer) for case in cases]
         b_rows: list[GroupRun] = []
         stopped: dict[str, Any] | None = None
         for case in cases:
-            row = _run_llm(case, gate, config_dir)
+            row = _run_llm(case, gate, config_dir, timer=llm_timer)
             b_rows.append(row)
             if mode == "real" and row.outcome in STOP_OUTCOMES:
                 stopped = {

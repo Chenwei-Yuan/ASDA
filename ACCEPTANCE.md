@@ -293,3 +293,5 @@ V0.1 通过的范围是原理图生成。PCB 文档为编辑器模板，PCB 布�
 
 后续脱敏（2026-12-29，同一解冻条目）：`src/arrayboard/llm.py` 的 `CONFIRMED_BASE_URLS["bailian"]` 移除账号专属工作空间端点，仅保留公共兼容端点 `https://dashscope.aliyuncs.com/compatible-mode/v1`；`tests/test_llm_v060.py` 对应 3 处测试同步改为公共端点与未确认示例域名，未放宽任何门禁。
 详见 `../../05_宣传与参赛资料/C01_ASDA参赛合规终审报告.md`。
+
+R02-A 解冻增量（2026-12-29 晚，同一解冻条目）：① 版本元数据统一为 `0.7.0`（`pyproject.toml`、`src/arrayboard/__init__.py`，README 环境说明补充）；② `src/arrayboard/llm_eval.py` 的 `_run_rules`/`_run_llm`/`run_experiment` 增加可注入计时器（默认 `time.perf_counter` 不变，仅测试注入步进时钟），修复 `tests/test_llm_v060.py::test_mock_experiment_is_offline_and_reports_gap` 依赖真实墙钟排序的偶发失败。理由：发布前消除版本自述不一致与 CI 偶发红灯；影响面仅版本字符串与计时注入，不改变判定、门禁与统计口径；回归：该用例连续 20 次、相关测试、全量离线测试与隔离克隆回归见 `05_宣传与参赛资料/C01_ASDA_R02-A发布前安全与稳定性验收报告.md`。
