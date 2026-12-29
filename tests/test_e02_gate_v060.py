@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
-from arrayboard.e02_gate import audit
+import pytest
+
+from arrayboard.e02_gate import BENCH, audit
+
+pytestmark = pytest.mark.skipif(
+    not BENCH.is_dir(),
+    reason="E02 门禁依赖私有基准文件（03_基准实验/Benchmark_01_3DViTac），公开仓库克隆不含这些文件，条件跳过",
+)
 
 
 def test_e02_gate_is_no_go_without_user_budget_approval():

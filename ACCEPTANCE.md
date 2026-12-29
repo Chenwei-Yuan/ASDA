@@ -277,3 +277,16 @@ V0.1 通过的范围是原理图生成。PCB 文档为编辑器模板，PCB 布�
 
 
 **冻结行（2026-12-14 深夜）**：代码冻结于 `b66ac40`（本节定稿另有一次文档提交）；配套文档提交在 `#1` 仓库 `f4b613a`；离线回归 240 passed / 6 skipped（0 failed）。本节之后对 V0.7.0 离线工具链的任何改动，须先在本表新增“解冻”条目并写明理由、影响面与回归命令。
+
+# C01 参赛合规终审解冻条目（2026-12-29）
+
+解冻理由：C01-ASDA-SUBMISSION-R01 在公开仓库干净克隆中复现 README 测试命令时，两处合规阻塞被实测发现，仅做最小修复，不新增功能：
+① `tests/test_e02_gate_v060.py` 依赖私有基准文件 `03_基准实验/Benchmark_01_3DViTac`，公开克隆缺这些文件时 2 项用例失败（2 failed / 238 passed / 6 skipped）；现改为基准目录存在时才执行，否则带原因条件跳过，门禁逻辑与断言本身未改。
+② 公开仓库文本脱敏：`experiments/llm_v060/llm_real_deepseek_v41_flash.yaml` 中的本机绝对路径账本与账号专属工作空间端点、`BASELINE_V0.3.0.md` 中的本机绝对路径 `cd` 命令；README 测试基线数字同步为实测值。
+
+影响面：`tests/test_e02_gate_v060.py`、`experiments/llm_v060/llm_real_deepseek_v41_flash.yaml`、`BASELINE_V0.3.0.md`、`README.md`、本表；未改 `src/` 运行逻辑，未新增功能，未新增付费调用，未运行真实 EDA。
+
+回归命令（公开仓库干净克隆，CPython 3.12 全新 venv）：
+`pwsh -File scripts/setup.ps1` → `pwsh -File scripts/test.ps1 -Offline -Arguments @('-q')` → `python -X utf8 -m pytest -q`
+
+回归结果（2026-12-29 实测）：离线脚本 **238 passed / 5 skipped / 0 failed**；全量 pytest **238 passed / 8 skipped / 0 failed**（私有完整环境保留的 2 项 E02 用例照旧执行）。详见 `../../05_宣传与参赛资料/C01_ASDA参赛合规终审报告.md`。

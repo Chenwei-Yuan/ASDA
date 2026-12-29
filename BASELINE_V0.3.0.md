@@ -42,7 +42,7 @@ V0.3.0 的 `main()` 在解析默认后端之前就执行 `--pcb/--reopen` 校验
 ## 5. 复现基线
 
 ```powershell
-cd D:\++++资料库\academic\os\#1\05_竞赛与项目申报\嘉立创EDA_AI硬件工具赛_2026\01_参赛仓库
+cd ASDA   # 本仓库根目录（公开仓库或本地 clone）
 git show v0.3.0-baseline:src/arrayboard/execution.py
 git show v0.3.0-baseline:THIRD_PARTY_NOTICES.md
 .\.venv\Scripts\python.exe -m pytest tests --ignore=tests/test_real_cli.py -q

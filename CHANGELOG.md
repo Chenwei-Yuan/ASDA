@@ -2,6 +2,12 @@
 
 本项目遵循语义化版本。日期为对应版本的开发完成日期；仓库提交时间以 Git 记录为准。
 
+## 2026-12-29 — C01 参赛合规最小整改（无功能变更）
+
+- `tests/test_e02_gate_v060.py`：E02 只读门禁测试改为在私有基准目录存在时才执行，公开仓库克隆不再因缺少私有文件而失败（条件跳过），断言与门禁逻辑未改。
+- 公开仓库脱敏：`experiments/llm_v060/llm_real_deepseek_v41_flash.yaml` 的账本路径改为相对路径、专属工作空间端点改为公共兼容端点；`BASELINE_V0.3.0.md` 复现命令去掉本机绝对路径。
+- README 测试基线数字更新为实测值：公开克隆离线脚本 238 passed / 5 skipped，全量 pytest 238 passed / 8 skipped。
+
 ## 2026-12-11 — V0.5.0-A Agent 核心研发
 
 - 新增 `agent-run`：中文需求 → Requirement → 参数来源确认 → 领域决策 → DesignPlan；旧 `parse`/`spec_from_text` 保留，LLM 仅做需求抽取。
