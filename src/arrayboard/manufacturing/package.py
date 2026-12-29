@@ -31,6 +31,7 @@ import shutil
 import tempfile
 import time
 import zipfile
+import zlib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -436,7 +437,8 @@ def verify_package(package_dir: str | Path) -> IntegrityReport:
             for name in sorted(names & listed):
                 if _sha256(archive.read(name)) != _sha256((root / name).read_bytes()):
                     errors.append(f"ZIP 内 {name} 与磁盘文件不一致")
-    except (OSError, zipfile.BadZipFile) as exc:
+    except (OSError, zipfile.BadZipFile, zlib.error) as exc:
+        # 篡改/损坏的 ZIP 在不同 zlib 版本下可能抛 zlib.error 而非返回 CRC 条目名。
         errors.append(f"制造包 ZIP 不可读：{exc}")
 
     if not sums_ok:

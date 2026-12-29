@@ -9,6 +9,7 @@
 - 公开仓库脱敏（续）：`src/arrayboard/llm.py` 的百炼白名单移除账号专属工作空间端点，仅保留公共兼容端点；`tests/test_llm_v060.py` 对应 3 处测试改用公共端点与未确认示例域名。
 - README 测试基线数字更新为实测值：公开克隆离线脚本 238 passed / 5 skipped；全量 pytest 无 EDA 会话 238 passed / 8 skipped，已连接 EDA 会话时 3 项真实原理图用例实跑通过（241 passed / 5 skipped）。
 - R02-A：版本元数据统一 0.7.0；llm_eval 增加可注入计时器修复偶发耗时断言。
+- R02-B CI 跨平台最小修复：`src/arrayboard/manufacturing/package.py` 的 `verify_package` 异常元组增加 `zlib.error`，修复 Linux CI（Python 3.12.16）上篡改 ZIP 时 `archive.testzip()` 抛未捕获 `zlib.error` 导致的 `test_tampered_zip_is_detected` 失败；完整性判定不变。
 
 ## 2026-12-11 — V0.5.0-A Agent 核心研发
 

@@ -295,3 +295,5 @@ V0.1 通过的范围是原理图生成。PCB 文档为编辑器模板，PCB 布�
 详见 `../../05_宣传与参赛资料/C01_ASDA参赛合规终审报告.md`。
 
 R02-A 解冻增量（2026-12-29 晚，同一解冻条目）：① 版本元数据统一为 `0.7.0`（`pyproject.toml`、`src/arrayboard/__init__.py`，README 环境说明补充）；② `src/arrayboard/llm_eval.py` 的 `_run_rules`/`_run_llm`/`run_experiment` 增加可注入计时器（默认 `time.perf_counter` 不变，仅测试注入步进时钟），修复 `tests/test_llm_v060.py::test_mock_experiment_is_offline_and_reports_gap` 依赖真实墙钟排序的偶发失败。理由：发布前消除版本自述不一致与 CI 偶发红灯；影响面仅版本字符串与计时注入，不改变判定、门禁与统计口径；回归：该用例连续 20 次、相关测试、全量离线测试与隔离克隆回归见 `05_宣传与参赛资料/C01_ASDA_R02-A发布前安全与稳定性验收报告.md`。
+
+R02-B CI 最小修复（2026-12-29 晚，同一解冻条目）：GitHub Actions 首轮在 Linux/Python 3.12.16 上 `tests/test_manufacturing.py::test_tampered_zip_is_detected` 因 `zipfile.testzip()` 抛 `zlib.error: invalid distance too far back` 未捕获而失败；仅在 `src/arrayboard/manufacturing/package.py` 的 `verify_package` 异常元组增加 `zlib.error`（附说明注释），不改变完整性判定逻辑。影响面 1 个源文件；回归见 R02-B 验收报告。
