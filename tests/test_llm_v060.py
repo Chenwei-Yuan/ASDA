@@ -406,14 +406,11 @@ def test_real_provider_rejects_unconfirmed_model():
         _config(model="arbitrary-model")
 
 
-def test_bailian_deepseek_v41_flash_workspace_endpoint_is_confirmed():
+def test_bailian_deepseek_v41_flash_public_endpoint_is_confirmed():
     config = _config(
         provider="bailian",
         model="deepseek-v4.1-flash",
-        base_url=(
-            "https://ws-evqs2fjrz8l58ffw.cn-beijing.maas.aliyuncs.com/"
-            "compatible-mode/v1"
-        ),
+        base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
         api_key_env="DASHSCOPE_API_KEY",
     )
     assert config.model == "deepseek-v4.1-flash"
@@ -434,10 +431,7 @@ def test_bailian_rejects_unconfirmed_workspace_endpoint_or_model():
         _config(
             provider="bailian",
             model="deepseek-v4.1-pro",
-            base_url=(
-                "https://ws-evqs2fjrz8l58ffw.cn-beijing.maas.aliyuncs.com/"
-                "compatible-mode/v1"
-            ),
+            base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
         )
 
 
@@ -445,10 +439,7 @@ def test_extra_body_can_disable_thinking_without_overriding_controlled_fields(tm
     config = _config(
         provider="bailian",
         model="deepseek-v4.1-flash",
-        base_url=(
-            "https://ws-evqs2fjrz8l58ffw.cn-beijing.maas.aliyuncs.com/"
-            "compatible-mode/v1"
-        ),
+        base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
         api_key_env="DASHSCOPE_API_KEY",
         extra_body={"enable_thinking": False},
     )

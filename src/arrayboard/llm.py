@@ -211,10 +211,8 @@ class LLMConfig:
     CONFIRMED_BASE_URLS = {
         "openai": ("https://api.openai.com/v1",),
         "bailian": (
+            # 公开仓库只保留百炼公共兼容端点；不再放行任何账号专属工作空间地址。
             "https://dashscope.aliyuncs.com/compatible-mode/v1",
-            # E01 已实际使用的华北2（北京）工作空间 OpenAI 兼容端点。
-            # 只放行这个精确地址，不接受任意 {WorkspaceId} 或相似域名。
-            "https://ws-evqs2fjrz8l58ffw.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
         ),
     }
     CONFIRMED_MODEL_PREFIXES = {
